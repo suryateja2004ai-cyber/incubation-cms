@@ -2,8 +2,7 @@ import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 import fs from 'fs'
 import path from 'path'
-import { fileURLToPath } from 'url'
-import { handlePgApiRequest } from '../backend/postgres_service.js'
+import { fileURLToPath, pathToFileURL } from 'url'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -32,8 +31,12 @@ export default defineConfig({
             req.url?.startsWith('/api/pg/')
           ) {
             try {
-              const handled = await handlePgApiRequest(req, res);
-              if (handled !== false) return;
+              const pgServicePath = path.resolve(__dirname, '../backend/postgres_service.js');
+              if (fs.existsSync(pgServicePath)) {
+                const { handlePgApiRequest } = await import(pathToFileURL(pgServicePath).href);
+                const handled = await handlePgApiRequest(req, res);
+                if (handled !== false) return;
+              }
             } catch (err) {
               res.statusCode = 500;
               res.setHeader('Content-Type', 'application/json');
@@ -88,53 +91,13 @@ export default defineConfig({
     host: '0.0.0.0',
     port: 5173,
     proxy: {
-      '/api/auth': {
-        target: 'http://127.0.0.1:3001',
+      '/api': {
+        target: 'http://127.0.0.1:8000',
         changeOrigin: true,
       },
-      '/api/projects': {
-        target: 'http://127.0.0.1:3001',
+      '/storage': {
+        target: 'http://127.0.0.1:8000',
         changeOrigin: true,
-      },
-      '/api/publications': {
-        target: 'http://127.0.0.1:3001',
-        changeOrigin: true,
-      },
-      '/api/issued-components': {
-        target: 'http://127.0.0.1:3001',
-        changeOrigin: true,
-      },
-      '/api/return-components': {
-        target: 'http://127.0.0.1:3001',
-        changeOrigin: true,
-      },
-      '/api/power-consumption': {
-        target: 'http://127.0.0.1:3001',
-        changeOrigin: true,
-      },
-      '/api/check-overdues': {
-        target: 'http://127.0.0.1:3001',
-        changeOrigin: true,
-      },
-      '/api/overdue-components': {
-        target: 'http://127.0.0.1:3001',
-        changeOrigin: true,
-      },
-      '/api/pg': {
-        target: 'http://127.0.0.1:3001',
-        changeOrigin: true,
-      },
-      '/api/face': {
-        target: 'http://127.0.0.1:8001',
-        changeOrigin: true,
-        configure: (proxy) => {
-          proxy.on('error', (err, req, res) => {
-            if (!res.headersSent) {
-              res.writeHead(503, { 'Content-Type': 'application/json' });
-              res.end(JSON.stringify({ status: 'offline', error: 'Face recognition service is offline' }));
-            }
-          });
-        },
       },
     },
   },

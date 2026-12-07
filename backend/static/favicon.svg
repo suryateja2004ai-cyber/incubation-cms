@@ -1,0 +1,24 @@
+<svg width="48" height="48" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="gGold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f59e0b" />
+      <stop offset="100%" stop-color="#d97706" />
+    </linearGradient>
+    <linearGradient id="gNavy" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1e3a8a" />
+      <stop offset="100%" stop-color="#0f172a" />
+    </linearGradient>
+    <linearGradient id="gFlame" x1="50%" y1="100%" x2="50%" y2="0%">
+      <stop offset="0%" stop-color="#ea580c" />
+      <stop offset="50%" stop-color="#f59e0b" />
+      <stop offset="100%" stop-color="#fef08a" />
+    </linearGradient>
+  </defs>
+  <circle cx="50" cy="50" r="48" fill="url(#gGold)" stroke="#b45309" stroke-width="2" />
+  <circle cx="50" cy="50" r="42" fill="url(#gNavy)" stroke="#fbbf24" stroke-width="1.5" />
+  <path d="M50 14 C46 22 43 27 46 32 C48 35 52 35 54 32 C57 27 54 22 50 14 Z" fill="url(#gFlame)" />
+  <path d="M39 33 C39 33 42 37 50 37 C58 37 61 33 61 33 C61 33 58 40 50 40 C42 40 39 33 39 33 Z" fill="url(#gGold)" />
+  <path d="M43 85 L43 72 C43 68 44 64 42 58 L37 53 C35.5 51.5 36.5 48.5 39 49 C41 49.5 43 51 44 53 L45 54 L45 42 C45 40 47.5 40 47.5 42 L47.5 52 L48.5 52 L48.5 39 C48.5 37 51 37 51 39 L51 52 L52 52 L52 41 C52 39 54.5 39 54.5 41 L54.5 53 L55.5 53 L55.5 44 C55.5 42 58 42 58 44 L58 58 C58 63 56 68 56 72 L56 85 Z" fill="#ffffff" stroke="#f59e0b" stroke-width="1.5" />
+  <path d="M30 83 C35 79 43 78 50 78 C57 78 65 79 70 83 C66 87 58 89 50 89 C42 89 34 87 30 83 Z" fill="url(#gGold)" stroke="#b45309" stroke-width="1" />
+  <text x="50" y="86" fill="#1e3a8a" font-size="7" font-weight="800" text-anchor="middle" font-family="Arial, sans-serif">VRSEC</text>
+</svg>

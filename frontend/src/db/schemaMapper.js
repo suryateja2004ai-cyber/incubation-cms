@@ -235,7 +235,9 @@ export function fromDbRow(table, row) {
     case 'my_profile':
       if (obj.role === undefined) obj.role = 'student';
       if (obj.roll_number !== undefined) obj.rollNumber = obj.roll_number;
+      if (!obj.name && obj.student_name !== undefined) obj.name = obj.student_name;
       if (obj.mobile_number !== undefined) obj.mobileNumber = obj.mobile_number;
+      if (!obj.mobileNumber && obj.phone_number !== undefined) obj.mobileNumber = obj.phone_number;
       if (obj.password_hash !== undefined) obj.passwordHash = obj.password_hash;
       if (obj.fingerprint_ids !== undefined) obj.fingerprintIds = obj.fingerprint_ids || [];
       if (obj.finger_labels !== undefined) obj.fingerLabels = obj.finger_labels || ['Right Thumb', 'Right Index', 'Left Index'];
@@ -245,14 +247,23 @@ export function fromDbRow(table, row) {
       if (obj.is_active !== undefined) {
         obj.isActive = obj.is_active !== null ? Boolean(obj.is_active) : null;
       }
-      if (obj.incubation_start_date !== undefined) obj.incubationStartDate = obj.incubation_start_date;
-      if (obj.academic_year_at_start !== undefined) obj.academicYearAtStart = obj.academic_year_at_start;
-      if (obj.retention_period_years !== undefined) obj.retentionPeriodYears = obj.retention_period_years;
-      if (obj.retention_end_date !== undefined) obj.retentionEndDate = obj.retention_end_date;
+      if (obj.incubation_start_date !== undefined) {
+        obj.incubationStartDate = obj.incubation_start_date ? String(obj.incubation_start_date).slice(0, 10) : null;
+      }
+      if (obj.academic_year_at_start !== undefined) {
+        obj.academicYearAtStart = obj.academic_year_at_start !== null ? Number(obj.academic_year_at_start) : null;
+      }
+      if (obj.retention_period_years !== undefined) {
+        obj.retentionPeriodYears = obj.retention_period_years !== null ? Number(obj.retention_period_years) : null;
+      }
+      if (obj.retention_end_date !== undefined) {
+        obj.retentionEndDate = obj.retention_end_date ? String(obj.retention_end_date).slice(0, 10) : null;
+      }
       if (obj.id_card_validity_year !== undefined) obj.idCardValidityYear = obj.id_card_validity_year !== null ? Number(obj.id_card_validity_year) : null;
       if (obj.branch !== undefined) obj.branch = obj.branch;
       if (obj.section !== undefined) obj.section = obj.section;
       if (obj.academic_year !== undefined) obj.academicYear = Number(obj.academic_year);
+      else if (obj.year !== undefined && obj.year !== null) obj.academicYear = Number(obj.year);
       if (obj.avatar_theme !== undefined) obj.avatarTheme = obj.avatar_theme;
       if (obj.id_card_scanned_at !== undefined) obj.idCardScannedAt = obj.id_card_scanned_at;
       break;

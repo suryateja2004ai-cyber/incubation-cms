@@ -21,6 +21,14 @@ import {
 import { faceApiService } from '../../services/biometric/faceApiService';
 import { updateStudentAccount } from '../../db/database';
 import HeadPoseGuide from './HeadPoseGuide';
+import CameraDeviceSelector from './CameraDeviceSelector';
+import {
+  getSavedCameraSelection,
+  openCameraStream,
+  formatCameraError,
+  isBackCameraSelection,
+  listVideoInputDevices,
+} from '../../utils/cameraDevices';
 
 export default function FaceRegistrationModal({
   student,
@@ -54,6 +62,8 @@ export default function FaceRegistrationModal({
   });
   const [cameraError, setCameraError] = useState('');
   const [isComplete, setIsComplete] = useState(false);
+  const [selectedCameraId, setSelectedCameraId] = useState(() => getSavedCameraSelection());
+  const [videoDevices, setVideoDevices] = useState([]);
 
   const isEnrollingRef = useRef(false);
   const loopTimeoutRef = useRef(null);
@@ -206,31 +216,25 @@ export default function FaceRegistrationModal({
     };
   }, [checkServiceAndStudent]);
 
-  // Camera Management - Reliable Laptop Webcam Workflow
-  async function startCamera() {
+  // Camera Management - Multi-Camera (PC USB Webcams + Phone Front/Back) Workflow
+  async function startCamera(overrideDeviceId = null) {
     setCameraError('');
-    let stream = null;
+    const targetId =
+      typeof overrideDeviceId === 'string' && overrideDeviceId
+        ? overrideDeviceId
+        : selectedCameraId || 'facing:user';
 
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+
+    let stream = null;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' },
-      });
-    } catch (idealErr) {
-      console.warn('Ideal video constraint failed, trying basic video...', idealErr);
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({ video: true });
-      } catch (fallbackErr) {
-        let msg = 'Could not access laptop webcam.';
-        if (fallbackErr.name === 'NotAllowedError' || fallbackErr.name === 'PermissionDeniedError') {
-          msg = 'Camera permission denied. Allow camera access in your browser address bar.';
-        } else if (fallbackErr.name === 'NotReadableError' || fallbackErr.name === 'TrackStartError') {
-          msg = 'Camera is currently in use by another application. Please close other camera apps.';
-        } else {
-          msg = `Camera error: ${fallbackErr.message}`;
-        }
-        setCameraError(msg);
-        return false;
-      }
+      stream = await openCameraStream({ deviceId: targetId, width: 640, height: 480 });
+    } catch (err) {
+      setCameraError(formatCameraError(err));
+      return false;
     }
 
     streamRef.current = stream;
@@ -242,7 +246,22 @@ export default function FaceRegistrationModal({
         console.warn('Video play error:', e);
       }
     }
+
+    // Refresh OS camera labels now that permission is granted
+    try {
+      const latest = await listVideoInputDevices();
+      if (latest.length > 0) setVideoDevices(latest);
+    } catch (_) {}
+
     return true;
+  }
+
+  async function handleCameraDeviceChange(nextId, devs = []) {
+    setSelectedCameraId(nextId);
+    if (devs.length > 0) setVideoDevices(devs);
+    if (isEnrollingRef.current) {
+      await startCamera(nextId);
+    }
   }
 
   function stopCamera() {
@@ -343,11 +362,13 @@ export default function FaceRegistrationModal({
     }
   }
 
-  // Automatically start webcam enrollment if autoStart is true and service is online
+  // Automatically start webcam enrollment if autoStart is true and service + status check are ready
   useEffect(() => {
     if (
       autoStart &&
+      !serviceStatus.checking &&
       serviceStatus.online &&
+      !enrollmentStatus.checking &&
       !hasAutoStartedRef.current &&
       !isEnrolling &&
       !isComplete &&
@@ -356,7 +377,15 @@ export default function FaceRegistrationModal({
       hasAutoStartedRef.current = true;
       handleStartEnrollment();
     }
-  }, [autoStart, serviceStatus.online, isEnrolling, isComplete, enrollmentStatus.registered]);
+  }, [
+    autoStart,
+    serviceStatus.checking,
+    serviceStatus.online,
+    enrollmentStatus.checking,
+    isEnrolling,
+    isComplete,
+    enrollmentStatus.registered,
+  ]);
 
   async function sendFrameToSession() {
     if (!isEnrollingRef.current) return;
@@ -432,8 +461,10 @@ export default function FaceRegistrationModal({
           createdAt: new Date().toISOString(),
         });
 
-        // Update student profile in local DB
-        await updateStudentAccount(student.rollNumber, { faceRegistered: true }, currentUser);
+        // Update student profile in local DB cache safely (do not fail public Login modal on cache miss)
+        try {
+          await updateStudentAccount(student.rollNumber, { faceRegistered: true }, currentUser);
+        } catch (_) {}
         if (onToast) onToast(`Face enrolled successfully for ${student.name} (10 embeddings)!`);
         if (onStatusChanged) onStatusChanged();
         checkServiceAndStudent();
@@ -453,8 +484,17 @@ export default function FaceRegistrationModal({
         poseCorrect: Boolean(res.pose_correct),
       }));
     } catch (err) {
-      if (!isEnrollingRef.current || isComplete) return;
+      if (!isEnrollingRef.current) return;
       console.warn('[FaceCapture] Frame transmission error:', err.message);
+      if (err.message?.includes('expired') || err.message?.includes('not found')) {
+        setCameraError('Face capture session expired. Please click Start Face Enrollment to retry.');
+        isEnrollingRef.current = false;
+        setIsEnrolling(false);
+        sessionIdRef.current = null;
+        setSessionId(null);
+        stopCamera();
+        return;
+      }
       if (err.name !== 'AbortError' && !err.message?.includes('aborted') && !err.message?.includes('cancelled')) {
         setCameraError(`Face service communication error: ${err.message}`);
       }
@@ -572,9 +612,18 @@ export default function FaceRegistrationModal({
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.86rem' }}>
-            <CheckCircle2 size={16} className="text-success" />
+            {serviceStatus.online ? (
+              <CheckCircle2 size={16} className="text-success" />
+            ) : (
+              <AlertCircle size={16} className="text-danger" />
+            )}
             <span>
-              <strong>Cloud Biometrics Engine:</strong> Online & Ready (Browser-Native AI)
+              <strong>Face Biometrics Service:</strong>{' '}
+              {serviceStatus.checking
+                ? 'Checking local AI engine...'
+                : serviceStatus.online
+                ? 'Online & Ready (Local InsightFace Engine)'
+                : 'Offline / Reconnecting (Ensure backend server is running)'}
             </span>
           </div>
           <button
@@ -670,6 +719,15 @@ export default function FaceRegistrationModal({
               </div>
             </div>
 
+            {/* Camera Device Picker (PC USB Webcams & Phone Front/Back) */}
+            <div style={{ marginBottom: '1rem' }}>
+              <CameraDeviceSelector
+                value={selectedCameraId}
+                onChange={handleCameraDeviceChange}
+                onDevicesLoaded={setVideoDevices}
+              />
+            </div>
+
             {/* Action Buttons */}
             <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
               {(enrollmentStatus.registered || isComplete) && (
@@ -739,6 +797,16 @@ export default function FaceRegistrationModal({
               </div>
             </div>
 
+            {/* Live Camera Selector during Enrollment */}
+            <div style={{ marginBottom: '0.75rem' }}>
+              <CameraDeviceSelector
+                value={selectedCameraId}
+                onChange={handleCameraDeviceChange}
+                onDevicesLoaded={setVideoDevices}
+                compact={true}
+              />
+            </div>
+
             {/* Live Camera Preview & 3D Head Pose Motion Guide Grid */}
             <div
               style={{
@@ -772,7 +840,7 @@ export default function FaceRegistrationModal({
                     width: '100%',
                     height: '100%',
                     objectFit: 'cover',
-                    transform: 'scaleX(-1)', // Mirrored display
+                    transform: isBackCameraSelection(selectedCameraId, videoDevices) ? 'none' : 'scaleX(-1)',
                   }}
                 />
                 <canvas ref={canvasRef} style={{ display: 'none' }} />

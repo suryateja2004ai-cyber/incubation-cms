@@ -20,6 +20,9 @@ import {
   ChevronRight,
   Info,
   Database,
+  MapPin,
+  Eye,
+  X,
 } from 'lucide-react';
 import {
   getComponents,
@@ -33,6 +36,7 @@ import {
 } from '../../db/database';
 import { formatDisplayDate, formatDisplayDateTime } from '../../utils/dateFormatter';
 import CategoryBreadcrumb from '../../utils/categoryHelper.jsx';
+import { getLocationPhotoUrl } from '../../services/storage/componentPhotoStorageService';
 
 export default function IssueComponent({ currentUser, onOpenOcrModal, scannedStudent, onClearScannedStudent, onToast, setActiveTab }) {
   const [componentsList, setComponentsList] = useState([]);
@@ -62,6 +66,20 @@ export default function IssueComponent({ currentUser, onOpenOcrModal, scannedStu
   // UI status
   const [errorMessage, setErrorMessage] = useState('');
   const [successReceipt, setSuccessReceipt] = useState(null);
+
+  // Storage Location Photo Modal
+  const [isPhotoModalOpen, setIsPhotoModalOpen] = useState(false);
+  const [activePhotoUrl, setActivePhotoUrl] = useState('');
+  const [activePhotoTitle, setActivePhotoTitle] = useState('');
+  const [activePhotoLocation, setActivePhotoLocation] = useState('');
+
+  function openPhotoModal(comp) {
+    const resolvedUrl = getLocationPhotoUrl(comp.locationPhotoUrl || comp.locationPhotoRef, currentUser);
+    setActivePhotoUrl(resolvedUrl || comp.locationPhotoUrl || '');
+    setActivePhotoTitle(`${comp.name} — Storage Location`);
+    setActivePhotoLocation(comp.location || 'Lab Shelf / Storage Area');
+    setIsPhotoModalOpen(true);
+  }
 
   useEffect(() => {
     loadData();
@@ -598,13 +616,80 @@ export default function IssueComponent({ currentUser, onOpenOcrModal, scannedStu
                         }}
                       >
                         <div className="flex-between">
-                          <div>
-                            <strong style={{ fontSize: '0.92rem', color: 'var(--neutral-900)' }}>
-                              {item.component.name}
-                            </strong>
-                            <div className="text-xs text-muted" style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap', marginTop: '0.2rem' }}>
-                              <CategoryBreadcrumb component={item.component} categories={categories} fontSize="0.75rem" />
-                              <span>• Max available: {item.component.availableQuantity}</span>
+                          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.65rem' }}>
+                            {(item.component.locationPhotoUrl || item.component.locationPhotoRef) ? (
+                              <div
+                                onClick={() => openPhotoModal(item.component)}
+                                title="Click to view storage location photo"
+                                style={{
+                                  position: 'relative',
+                                  width: '44px',
+                                  height: '44px',
+                                  borderRadius: '6px',
+                                  overflow: 'hidden',
+                                  border: '1px solid var(--neutral-300)',
+                                  cursor: 'pointer',
+                                  flexShrink: 0,
+                                  backgroundColor: '#e2e8f0',
+                                  marginTop: '2px',
+                                  boxShadow: '0 1px 2px rgba(0,0,0,0.06)',
+                                }}
+                              >
+                                <img
+                                  src={getLocationPhotoUrl(item.component.locationPhotoUrl || item.component.locationPhotoRef, currentUser)}
+                                  alt="Location"
+                                  style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                                  onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                                />
+                                <div
+                                  style={{
+                                    position: 'absolute',
+                                    bottom: 0,
+                                    right: 0,
+                                    background: 'rgba(0,0,0,0.65)',
+                                    color: '#fff',
+                                    padding: '1px 2px',
+                                    borderTopLeftRadius: '3px',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                  }}
+                                >
+                                  <Camera size={9} />
+                                </div>
+                              </div>
+                            ) : null}
+                            <div>
+                              <strong style={{ fontSize: '0.92rem', color: 'var(--neutral-900)' }}>
+                                {item.component.name}
+                              </strong>
+                              <div className="text-xs text-muted" style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap', marginTop: '0.2rem' }}>
+                                <CategoryBreadcrumb component={item.component} categories={categories} fontSize="0.75rem" />
+                                <span>• Max available: {item.component.availableQuantity}</span>
+                              </div>
+                              <div style={{ marginTop: '0.25rem', display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.74rem', color: 'var(--neutral-700)' }}>
+                                <MapPin size={11} className="text-primary" />
+                                <span>Location: <strong>{item.component.location || 'Main Storage'}</strong></span>
+                                {(item.component.locationPhotoUrl || item.component.locationPhotoRef) && (
+                                  <button
+                                    type="button"
+                                    className="btn-link"
+                                    style={{
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      gap: '0.2rem',
+                                      color: 'var(--primary)',
+                                      cursor: 'pointer',
+                                      padding: 0,
+                                      fontSize: '0.72rem',
+                                      fontWeight: 600,
+                                    }}
+                                    onClick={() => openPhotoModal(item.component)}
+                                    title="View enlarged storage location photo"
+                                  >
+                                    <Eye size={11} /> View Photo
+                                  </button>
+                                )}
+                              </div>
                             </div>
                           </div>
                           <button
@@ -753,23 +838,109 @@ export default function IssueComponent({ currentUser, onOpenOcrModal, scannedStu
                       opacity: isOutOfStock ? 0.6 : 1,
                     }}
                   >
-                    <div style={{ flex: 1, minWidth: 0, paddingRight: '1rem' }}>
-                      <div style={{ fontWeight: 700, fontSize: '0.92rem', color: 'var(--neutral-900)' }}>
-                        {comp.name}
-                      </div>
-                      <div className="text-xs text-muted" style={{ marginTop: '0.2rem', display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
-                        <CategoryBreadcrumb component={comp} categories={categories} fontSize="0.75rem" />
-                        <span>• Location: {comp.location || 'Main Storage'}</span>
-                      </div>
-                      <div style={{ marginTop: '0.35rem', display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-                        <span className={`badge ${comp.availableQuantity > 0 ? 'badge-success' : 'badge-danger'}`}>
-                          {comp.availableQuantity} available
-                        </span>
-                        {comp.trackingMode === 'individual' ? (
-                          <span className="badge badge-info">Individual IDs</span>
-                        ) : (
-                          <span className="badge badge-neutral">Bulk Aggregate</span>
-                        )}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', flex: 1, minWidth: 0, paddingRight: '1rem' }}>
+                      {/* Storage Location Photo Thumbnail */}
+                      {(comp.locationPhotoUrl || comp.locationPhotoRef) ? (
+                        <div
+                          onClick={() => openPhotoModal(comp)}
+                          title="Click to view storage location photo"
+                          style={{
+                            position: 'relative',
+                            width: '52px',
+                            height: '52px',
+                            borderRadius: '8px',
+                            overflow: 'hidden',
+                            border: '1px solid var(--neutral-300)',
+                            cursor: 'pointer',
+                            flexShrink: 0,
+                            backgroundColor: '#e2e8f0',
+                            boxShadow: '0 1px 2px rgba(0,0,0,0.06)',
+                          }}
+                        >
+                          <img
+                            src={getLocationPhotoUrl(comp.locationPhotoUrl || comp.locationPhotoRef, currentUser)}
+                            alt="Storage Location"
+                            style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                            onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                          />
+                          <div
+                            style={{
+                              position: 'absolute',
+                              bottom: 0,
+                              right: 0,
+                              background: 'rgba(0,0,0,0.65)',
+                              color: '#fff',
+                              padding: '1px 3px',
+                              borderTopLeftRadius: '4px',
+                              display: 'flex',
+                              alignItems: 'center',
+                            }}
+                          >
+                            <Camera size={10} />
+                          </div>
+                        </div>
+                      ) : (
+                        <div
+                          style={{
+                            width: '52px',
+                            height: '52px',
+                            borderRadius: '8px',
+                            border: '1px dashed var(--neutral-300)',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            color: 'var(--neutral-400)',
+                            flexShrink: 0,
+                            fontSize: '0.62rem',
+                            background: '#f8fafc',
+                          }}
+                          title="No storage location photo uploaded"
+                        >
+                          <Camera size={16} />
+                        </div>
+                      )}
+
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontWeight: 700, fontSize: '0.92rem', color: 'var(--neutral-900)' }}>
+                          {comp.name}
+                        </div>
+                        <div className="text-xs text-muted" style={{ marginTop: '0.2rem', display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+                          <CategoryBreadcrumb component={comp} categories={categories} fontSize="0.75rem" />
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.2rem' }}>
+                            <MapPin size={11} className="text-primary" /> {comp.location || 'Main Storage'}
+                          </span>
+                          {(comp.locationPhotoUrl || comp.locationPhotoRef) && (
+                            <button
+                              type="button"
+                              className="btn-link"
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '0.2rem',
+                                color: 'var(--primary)',
+                                cursor: 'pointer',
+                                padding: 0,
+                                fontSize: '0.74rem',
+                                fontWeight: 600,
+                              }}
+                              onClick={() => openPhotoModal(comp)}
+                              title="View enlarged storage location photo"
+                            >
+                              <Eye size={12} /> View Location Photo
+                            </button>
+                          )}
+                        </div>
+                        <div style={{ marginTop: '0.35rem', display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                          <span className={`badge ${comp.availableQuantity > 0 ? 'badge-success' : 'badge-danger'}`}>
+                            {comp.availableQuantity} available
+                          </span>
+                          {comp.trackingMode === 'individual' ? (
+                            <span className="badge badge-info">Individual IDs</span>
+                          ) : (
+                            <span className="badge badge-neutral">Bulk Aggregate</span>
+                          )}
+                        </div>
                       </div>
                     </div>
 
@@ -796,6 +967,40 @@ export default function IssueComponent({ currentUser, onOpenOcrModal, scannedStu
           </div>
         </div>
       </div>
+
+      {/* ==================== ENLARGED LOCATION PHOTO MODAL ==================== */}
+      {isPhotoModalOpen && activePhotoUrl && (
+        <div className="modal-overlay" onClick={() => setIsPhotoModalOpen(false)}>
+          <div className="modal-card" style={{ maxWidth: '640px', padding: '1rem' }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header" style={{ marginBottom: '0.75rem' }}>
+              <h3 className="modal-title" style={{ fontSize: '1rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                <Camera size={16} /> {activePhotoTitle || 'Component Storage Location'}
+              </h3>
+              <button type="button" className="btn-icon" onClick={() => setIsPhotoModalOpen(false)}>
+                <X size={18} />
+              </button>
+            </div>
+            <div style={{ textAlign: 'center', background: '#0f172a', borderRadius: 'var(--radius-md)', padding: '0.5rem', overflow: 'hidden' }}>
+              <img
+                src={activePhotoUrl}
+                alt="Storage Location"
+                style={{ maxWidth: '100%', maxHeight: '65vh', objectFit: 'contain', borderRadius: '4px' }}
+              />
+            </div>
+            {activePhotoLocation && (
+              <div style={{ marginTop: '0.75rem', fontSize: '0.85rem', color: 'var(--neutral-600)', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                <MapPin size={14} className="text-primary" />
+                <span>Physical Storage Location: <strong>{activePhotoLocation}</strong></span>
+              </div>
+            )}
+            <div className="modal-footer" style={{ marginTop: '0.75rem', padding: '0.5rem 0 0' }}>
+              <button type="button" className="btn btn-secondary" onClick={() => setIsPhotoModalOpen(false)}>
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

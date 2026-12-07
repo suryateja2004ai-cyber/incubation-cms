@@ -1,12 +1,13 @@
 // src/db/database.js
 // Centralized Data & Authentication Service Layer
-// Neon PostgreSQL is the ONLINE Source of Truth.
+// Local PostgreSQL (FastAPI) is the Primary Intranet Source of Truth.
 // IndexedDB + localStorage serve strictly as the Offline Cache & Mutation Queue.
 // Preserves 100% of existing function interfaces so the React UI remains fully intact.
 
 import { supabase, getSupabaseConfig } from '../lib/supabase.js';
 import { syncService } from '../services/sync/syncService.js';
 import { toDbRow, fromDbRow } from './schemaMapper.js';
+import { getApiBase } from '../utils/apiConfig.js';
 import { discoverRollNumberPrefixes } from '../utils/rollNumberPrefixHelper.js';
 import {
   calculateRetentionYears,
@@ -792,6 +793,7 @@ let memoryStore = {
   users: [],
   devices: [],
   visits: [],
+  visitorAttendance: [],
   dailyAttendance: {},
   transactions: [],
   authorizations: [],
@@ -916,17 +918,18 @@ async function persistLocalCache(storeName, data) {
   }
 }
 
-// ==================== NEON POSTGRESQL CLOUD DATA ACCESS ====================
+// ==================== LOCAL POSTGRESQL INTRANET DATA ACCESS ====================
 
 /**
- * Fetch latest data from Neon PostgreSQL via API.
+ * Fetch latest data from Local PostgreSQL via FastAPI REST API.
  */
 async function fetchCloudTable(tableName) {
   try {
     const fetchPromise = (async () => {
-      const pgApiBase = typeof window !== 'undefined' ? '' : 'http://127.0.0.1:3001';
-      const res = await fetch(`${pgApiBase}/api/db/query?table=${encodeURIComponent(tableName)}`);
+      const res = await fetch(`/api/db/query?table=${encodeURIComponent(tableName)}`);
       if (!res.ok) return null;
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) return null;
       const json = await res.json();
       if (!json || !json.success) return null;
       const data = json.data || [];
@@ -936,34 +939,35 @@ async function fetchCloudTable(tableName) {
     const timeoutPromise = new Promise((resolve) => setTimeout(() => resolve(null), 5000));
     return await Promise.race([fetchPromise, timeoutPromise]);
   } catch (err) {
-    console.warn(`[Neon DB] Fetch error on ${tableName}:`, err.message);
+    console.warn(`[PostgreSQL DB] Fetch error on ${tableName}:`, err.message);
     return null;
   }
 }
 
 /**
- * Execute cloud mutation with direct Neon PostgreSQL sync.
+ * Execute mutation with direct Local PostgreSQL sync.
  */
 async function executeCloudMutation({ table, action, id, data }) {
   const timestamp = new Date().toISOString();
+  let payloadData = data;
   if (data) {
     data.updatedAt = timestamp;
+    payloadData = toDbRow(table, data);
   }
 
   try {
-    const pgApiBase = typeof window !== 'undefined' ? '' : 'http://127.0.0.1:3001';
-    const res = await fetch(`${pgApiBase}/api/db/query`, {
+    const res = await fetch(`/api/db/query?table=${encodeURIComponent(table)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ table, action, id, data }),
+      body: JSON.stringify({ table, action, id, data: payloadData }),
     });
 
     if (res.ok) {
-      return { success: true, mode: 'cloud_confirmed' };
+      return { success: true, mode: 'db_confirmed' };
     }
     return { success: false, mode: 'local_cached' };
   } catch (err) {
-    console.warn(`[Neon DB] Mutation error on ${table}:`, err.message);
+    console.warn(`[PostgreSQL DB] Mutation error on ${table}:`, err.message);
     return { success: false, mode: 'local_cached' };
   }
 }
@@ -1222,11 +1226,8 @@ export async function initDatabase() {
       }
     };
 
-    let localComponents = getLocalArray(STORAGE_KEYS.COMPONENTS, INITIAL_COMPONENTS).map((c) => migrateComponentRecord(c));
-    let localUsers = getLocalArray(STORAGE_KEYS.USERS, INITIAL_USERS);
-    if (!localUsers.some((u) => u.rollNumber?.toUpperCase() === 'SIR')) {
-      localUsers = [...localUsers, SIR_USER];
-    }
+    let localComponents = getLocalArray(STORAGE_KEYS.COMPONENTS, []).map((c) => migrateComponentRecord(c));
+    let localUsers = getLocalArray(STORAGE_KEYS.USERS, []);
     let faceEmbeddingsStore = {};
     try {
       const rawFe = typeof localStorage !== 'undefined' ? localStorage.getItem('cms_face_embeddings_v2') : null;
@@ -1236,17 +1237,13 @@ export async function initDatabase() {
     localUsers = localUsers
       .filter((u) => {
         if (!u) return false;
-        const cleanRoll = String(u.rollNumber || '').trim().toUpperCase();
-        if (cleanRoll === '77') return false;
-        if (u.role === 'student' && cleanRoll.length !== 10) return false;
-        return true;
+        const cleanRoll = String(u.rollNumber || u.username || '').trim().toUpperCase();
+        return Boolean(cleanRoll);
       })
       .map((u) => {
         const cleanRoll = String(u.rollNumber || u.username || '').trim().toUpperCase();
-        let studentName = u.name;
-        if (cleanRoll === '238W1A0477') studentName = 'Harsha Vardhan';
-        else if (cleanRoll === '238W1A0481' && (!studentName || studentName === 'Unknown Person')) studentName = 'Hema Priya';
-        const hasStoredFace = Boolean(faceEmbeddingsStore[cleanRoll] || cleanRoll === '238W1A0477' || cleanRoll === '238W1A0481');
+        let studentName = u.name || u.student_name || `Student ${cleanRoll}`;
+        const hasStoredFace = Boolean(faceEmbeddingsStore[cleanRoll]);
         return {
           ...u,
           name: studentName,
@@ -1258,20 +1255,18 @@ export async function initDatabase() {
         };
       });
 
-    let localDevices = getLocalArray(STORAGE_KEYS.DEVICES, INITIAL_DEVICES);
-    let localVisits = getLocalArray(STORAGE_KEYS.VISITS, INITIAL_VISITS);
+    let localDevices = getLocalArray(STORAGE_KEYS.DEVICES, []);
+    let localVisits = getLocalArray(STORAGE_KEYS.VISITS, []);
 
-    // Clean visits: Purge roll 77 or non-10 digit roll numbers, and close any stale active face visits
+    // Clean visits: close any stale active face visits
     const nowTs = Date.now();
     localVisits = localVisits
       .filter((v) => {
         if (!v) return false;
         const roll = String(v.studentRoll || '').trim().toUpperCase();
-        if (roll === '77' || (roll && roll.length !== 10)) return false;
-        return true;
+        return Boolean(roll);
       })
       .map((v) => {
-        // Auto-close stale visits or visits marked with face attendance from previous sessions
         if (v.status === 'inside') {
           const entryTime = new Date(v.entryTime).getTime();
           const isStale = isNaN(entryTime) || (nowTs - entryTime > 12 * 3600 * 1000);
@@ -1293,23 +1288,23 @@ export async function initDatabase() {
       localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(localUsers));
       localStorage.setItem(STORAGE_KEYS.VISITS, JSON.stringify(localVisits));
     } catch (_) {}
-    let localDailyAttendance = getLocalArray(STORAGE_KEYS.DAILY_ATTENDANCE, INITIAL_DAILY_ATTENDANCE);
-    let localTransactions = getLocalArray(STORAGE_KEYS.TRANSACTIONS, INITIAL_TRANSACTIONS);
-    let localAuthorizations = getLocalArray(STORAGE_KEYS.AUTHORIZATIONS, INITIAL_AUTHORIZATIONS);
+    let localDailyAttendance = getLocalArray(STORAGE_KEYS.DAILY_ATTENDANCE, []);
+    let localTransactions = getLocalArray(STORAGE_KEYS.TRANSACTIONS, []);
+    let localAuthorizations = getLocalArray(STORAGE_KEYS.AUTHORIZATIONS, []);
     let localSettings = getLocalObject(STORAGE_KEYS.SETTINGS, INITIAL_SETTINGS);
-    let localAuditLogs = getLocalArray(STORAGE_KEYS.AUDIT_LOGS, INITIAL_AUDIT_LOGS);
-    let localCurrentUser = getLocalObject(STORAGE_KEYS.AUTH_SESSION, localUsers[0]);
+    let localAuditLogs = getLocalArray(STORAGE_KEYS.AUDIT_LOGS, []);
+    let localCurrentUser = getLocalObject(STORAGE_KEYS.AUTH_SESSION, null);
 
-    let localProjects = getLocalArray(STORAGE_KEYS.PROJECTS, DEFAULT_PROJECTS);
-    let localTeams = getLocalArray(STORAGE_KEYS.TEAMS, DEFAULT_TEAMS);
-    let localAchievements = getLocalArray(STORAGE_KEYS.ACHIEVEMENTS, DEFAULT_ACHIEVEMENTS);
-    let localAnnouncements = getLocalArray(STORAGE_KEYS.ANNOUNCEMENTS, DEFAULT_ANNOUNCEMENTS);
-    let localEvents = getLocalArray(STORAGE_KEYS.EVENTS, DEFAULT_EVENTS);
-    let localComplaints = getLocalArray(STORAGE_KEYS.COMPLAINTS, DEFAULT_COMPLAINTS);
-    let localResearchPapers = getLocalArray(STORAGE_KEYS.RESEARCH_PAPERS, DEFAULT_RESEARCH_PAPERS);
-    let localSelfReflections = getLocalArray(STORAGE_KEYS.SELF_REFLECTIONS, DEFAULT_SELF_REFLECTIONS);
-    let localHolidays = getLocalArray(STORAGE_KEYS.HOLIDAYS, DEFAULT_HOLIDAYS);
-    let localDomains = getLocalArray(STORAGE_KEYS.DOMAINS, DEFAULT_DOMAINS);
+    let localProjects = getLocalArray(STORAGE_KEYS.PROJECTS, []);
+    let localTeams = getLocalArray(STORAGE_KEYS.TEAMS, []);
+    let localAchievements = getLocalArray(STORAGE_KEYS.ACHIEVEMENTS, []);
+    let localAnnouncements = getLocalArray(STORAGE_KEYS.ANNOUNCEMENTS, []);
+    let localEvents = getLocalArray(STORAGE_KEYS.EVENTS, []);
+    let localComplaints = getLocalArray(STORAGE_KEYS.COMPLAINTS, []);
+    let localResearchPapers = getLocalArray(STORAGE_KEYS.RESEARCH_PAPERS, []);
+    let localSelfReflections = getLocalArray(STORAGE_KEYS.SELF_REFLECTIONS, []);
+    let localHolidays = getLocalArray(STORAGE_KEYS.HOLIDAYS, []);
+    let localDomains = getLocalArray(STORAGE_KEYS.DOMAINS, []);
     let localStaffPresence = getLocalArray(STORAGE_KEYS.STAFF_PRESENCE, []);
 
     // Safe migration to Final 7-Category Classification
@@ -1343,6 +1338,7 @@ export async function initDatabase() {
       users: localUsers,
       devices: localDevices,
       visits: localVisits,
+      visitorAttendance: [],
       dailyAttendance: localDailyAttendance,
       transactions: localTransactions,
       authorizations: localAuthorizations,
@@ -1363,33 +1359,42 @@ export async function initDatabase() {
       categories: localCategories,
     };
 
-    // Sync PostgreSQL passwords database users into memoryStore.users
-    const pgApiBase = typeof window !== 'undefined' ? '' : 'http://127.0.0.1:3001';
-    fetch(`${pgApiBase}/api/auth/users`)
+    // Sync PostgreSQL passwords database users (students + registered faculty) into memoryStore.users
+    const pgApiBase = getApiBase();
+    fetch(`${pgApiBase}/api/auth/all-accounts`)
       .then((r) => r.json())
       .then((data) => {
-        if (data?.success && Array.isArray(data.users)) {
+        const accountRows = Array.isArray(data?.accounts) ? data.accounts : (Array.isArray(data?.users) ? data.users : null);
+        if (data?.success && accountRows) {
           let hasChanges = false;
-          data.users.forEach((pgUser) => {
-            const cleanRoll = String(pgUser.roll_number).trim().toUpperCase();
+          accountRows.forEach((pgUser) => {
+            const cleanRoll = String(pgUser.roll_number || '').trim().toUpperCase();
+            if (!cleanRoll) return;
+            const pgRole = (pgUser.role || 'student').trim().toLowerCase();
+            const isFac = ['faculty', 'mentor', 'teacher'].includes(pgRole);
             const existing = memoryStore.users.find(
               (u) => (u.rollNumber && u.rollNumber.toUpperCase() === cleanRoll) ||
                      (u.username && u.username.toLowerCase() === cleanRoll.toLowerCase())
             );
             if (!existing) {
-              const startYear = pgUser.academic_year_at_start ? Number(pgUser.academic_year_at_start) : 1;
-              const retYears = pgUser.retention_period_years ? Number(pgUser.retention_period_years) : (5 - startYear);
-              const startDate = pgUser.incubation_start_date ? String(pgUser.incubation_start_date).slice(0, 10) : new Date().toISOString().slice(0, 10);
-              const endDate = pgUser.retention_end_date ? String(pgUser.retention_end_date).slice(0, 10) : null;
+              const startYear = isFac ? null : (pgUser.academic_year_at_start ? Number(pgUser.academic_year_at_start) : null);
+              const retYears = isFac ? null : (pgUser.retention_period_years ? Number(pgUser.retention_period_years) : (startYear ? (5 - startYear) : null));
+              const startDate = isFac ? null : (pgUser.incubation_start_date ? String(pgUser.incubation_start_date).slice(0, 10) : null);
+              const endDate = isFac ? null : (pgUser.retention_end_date ? String(pgUser.retention_end_date).slice(0, 10) : null);
 
               memoryStore.users.push({
                 id: cleanRoll,
-                rollNumber: pgUser.role === 'student' ? cleanRoll : '',
+                rollNumber: cleanRoll,
                 username: pgUser.roll_number,
-                password: pgUser.password || '',
+                password: isFac ? '' : (pgUser.password || ''),
                 name: pgUser.student_name,
-                role: pgUser.role || 'student',
-                department: pgUser.department || 'Electronics & Communication',
+                email: pgUser.email || '',
+                role: pgRole,
+                isCr: Boolean(pgUser.is_cr),
+                department: pgUser.department || 'ECE',
+                branch: isFac ? (pgUser.department || 'ECE') : (pgUser.branch || pgUser.department || 'ECE'),
+                year: isFac ? null : (pgUser.year || startYear),
+                section: isFac ? null : (pgUser.section || 'A'),
                 mobileNumber: pgUser.phone_number || '',
                 academicYearAtStart: startYear,
                 incubationStartDate: startDate,
@@ -1400,13 +1405,25 @@ export async function initDatabase() {
                 membershipStatus: 'active',
                 serverVerified: true,
                 localOnlyFallback: false,
-                faceRegistered: Boolean(pgUser.face_registered !== undefined ? pgUser.face_registered : (cleanRoll === '238W1A0477')),
+                faceRegistered: Boolean(pgUser.face_registered),
                 fingerprintIds: [101, 102, 103],
                 createdAt: pgUser.created_at || new Date().toISOString(),
                 updatedAt: pgUser.updated_at || new Date().toISOString(),
               });
               hasChanges = true;
             } else {
+              if (!existing.rollNumber && pgUser.roll_number) {
+                existing.rollNumber = cleanRoll;
+                hasChanges = true;
+              }
+              if (pgRole && existing.role !== pgRole) {
+                existing.role = pgRole;
+                hasChanges = true;
+              }
+              if (pgUser.is_cr !== undefined && existing.isCr !== Boolean(pgUser.is_cr)) {
+                existing.isCr = Boolean(pgUser.is_cr);
+                hasChanges = true;
+              }
               if (pgUser.student_name && existing.name !== pgUser.student_name) {
                 existing.name = pgUser.student_name;
                 hasChanges = true;
@@ -1429,22 +1446,28 @@ export async function initDatabase() {
                   hasChanges = true;
                 }
               }
-              if (pgUser.password && existing.password !== pgUser.password) {
+              if (!isFac && pgUser.password && existing.password !== pgUser.password) {
                 existing.password = pgUser.password;
                 hasChanges = true;
               }
-              if (pgUser.academic_year_at_start && existing.academicYearAtStart !== pgUser.academic_year_at_start) {
+              if (!isFac && pgUser.academic_year_at_start && existing.academicYearAtStart !== Number(pgUser.academic_year_at_start)) {
                 existing.academicYearAtStart = Number(pgUser.academic_year_at_start);
                 existing.retentionPeriodYears = 5 - Number(pgUser.academic_year_at_start);
                 hasChanges = true;
               }
-              if (pgUser.incubation_start_date && !existing.incubationStartDate) {
-                existing.incubationStartDate = String(pgUser.incubation_start_date).slice(0, 10);
-                hasChanges = true;
+              if (!isFac && pgUser.incubation_start_date) {
+                const pgStart = String(pgUser.incubation_start_date).slice(0, 10);
+                if (existing.incubationStartDate !== pgStart) {
+                  existing.incubationStartDate = pgStart;
+                  hasChanges = true;
+                }
               }
-              if (pgUser.retention_end_date && !existing.retentionEndDate) {
-                existing.retentionEndDate = String(pgUser.retention_end_date).slice(0, 10);
-                hasChanges = true;
+              if (!isFac && pgUser.retention_end_date) {
+                const pgEnd = String(pgUser.retention_end_date).slice(0, 10);
+                if (existing.retentionEndDate !== pgEnd) {
+                  existing.retentionEndDate = pgEnd;
+                  hasChanges = true;
+                }
               }
               if (!existing.serverVerified || existing.status !== 'active') {
                 existing.serverVerified = true;
@@ -1472,12 +1495,12 @@ export async function initDatabase() {
 
       window.addEventListener('online', async () => {
         isOnlineState = true;
-        console.log('[Incubation-CMS] Network online. Refreshing cloud data from Neon...');
+        console.log('[Incubation-CMS] Network online. Refreshing data from PostgreSQL...');
         notifySubscribers('NETWORK_STATUS_CHANGED', { isOnline: true });
         try {
           await refreshFromCloud();
         } catch (fetchErr) {
-          console.warn('[Incubation-CMS] Cloud refresh warning during reconnect:', fetchErr);
+          console.warn('[Incubation-CMS] Database refresh warning during reconnect:', fetchErr);
         }
       });
 
@@ -1488,14 +1511,14 @@ export async function initDatabase() {
       });
     }
 
-    // 3. Hydrate latest tables from Neon cloud in background
+    // 3. Hydrate latest tables from Local PostgreSQL in background
     (async () => {
       try {
         if (isOnlineState) {
           await refreshFromCloud();
         }
       } catch (syncErr) {
-        console.warn('[Neon Cloud Hydration Warning]:', syncErr.message);
+        console.warn('[PostgreSQL Hydration Warning]:', syncErr.message);
       }
       try {
         subscribeStaffPresenceRealtime();
@@ -1585,6 +1608,7 @@ export async function refreshFromCloud() {
       cloudSelfReflections,
       cloudHolidays,
       cloudDomains,
+      cloudVisitors,
     ] = await Promise.all([
       fetchCloudTable('components'),
       fetchCloudTable('devices'),
@@ -1606,16 +1630,18 @@ export async function refreshFromCloud() {
       fetchCloudTable('self_reflections'),
       fetchCloudTable('holidays'),
       fetchCloudTable('domains'),
+      fetchCloudTable('visitor_attendance'),
     ]);
 
     let hasCloudData = false;
 
-    if (cloudComponents && cloudComponents.length > 0) {
+    if (Array.isArray(cloudComponents)) {
       memoryStore.components = cloudComponents.map((c) => migrateComponentRecord(c));
       persistLocalCache('components', memoryStore.components);
+      notifySubscribers('COMPONENTS_CHANGED', memoryStore.components);
       hasCloudData = true;
     }
-    if (cloudCategories && cloudCategories.length > 0) {
+    if (Array.isArray(cloudCategories) && cloudCategories.length > 0) {
       let mergedCategories = cloudCategories.filter(
         (c) => !obsoleteRoots.has(c.id) && !obsoleteNames.has(c.name)
       );
@@ -1626,170 +1652,104 @@ export async function refreshFromCloud() {
       }
       memoryStore.categories = mergedCategories;
       persistLocalCache('categories', mergedCategories);
+      notifySubscribers('CATEGORIES_CHANGED', mergedCategories);
       hasCloudData = true;
     }
-    if (cloudDevices && cloudDevices.length > 0) {
+    if (Array.isArray(cloudDevices)) {
       memoryStore.devices = cloudDevices;
       persistLocalCache('devices', cloudDevices);
+      notifySubscribers('DEVICES_CHANGED', cloudDevices);
       hasCloudData = true;
     }
-    if (cloudVisits && cloudVisits.length > 0) {
-      const sampleVisitIds = new Set((INITIAL_VISITS || []).map((v) => v.id));
-      memoryStore.visits = mergeCloudRecords(cloudVisits, memoryStore.visits, {
-        shouldPreferLocal: (local, cv) =>
-          local.syncStatus === 'pending_sync' ||
-          local.syncStatus === 'pending_retry' ||
-          (local.status === 'completed' && cv.status === 'inside'),
-        keepLocalOnly: (local) =>
-          !sampleVisitIds.has(local.id) &&
-          (local.syncStatus === 'pending_sync' ||
-            local.syncStatus === 'pending_retry' ||
-            !local._syncedFromCloud),
-      });
-      persistLocalCache('visits', memoryStore.visits);
+    if (Array.isArray(cloudVisits)) {
+      memoryStore.visits = cloudVisits;
+      persistLocalCache('visits', cloudVisits);
+      notifySubscribers('VISITS_CHANGED', cloudVisits);
       hasCloudData = true;
     }
-    if (cloudTransactions && cloudTransactions.length > 0) {
-      memoryStore.transactions = mergeCloudRecords(cloudTransactions, memoryStore.transactions, {
-        shouldPreferLocal: (local) =>
-          local.syncStatus === 'pending_sync' ||
-          local.syncStatus === 'pending_retry' ||
-          local.status === 'returned' ||
-          local.status === 'partially_returned',
-        buildMergedRow: (ct, local) => ({
-          ...ct,
-          ...local,
-          items: local.items || ct.items,
-          status: local.status,
-          returnedDate: local.returnedDate || ct.returnedDate,
-          lastReturnDate: local.lastReturnDate || ct.lastReturnDate,
-        }),
-      });
-      persistLocalCache('transactions', memoryStore.transactions);
+    if (Array.isArray(cloudVisitors)) {
+      memoryStore.visitorAttendance = cloudVisitors;
+      notifySubscribers('VISITOR_ATTENDANCE_CHANGED', cloudVisitors);
       hasCloudData = true;
     }
-    if (cloudAuthorizations && cloudAuthorizations.length > 0) {
+    if (Array.isArray(cloudTransactions)) {
+      memoryStore.transactions = cloudTransactions;
+      persistLocalCache('transactions', cloudTransactions);
+      notifySubscribers('TRANSACTIONS_CHANGED', cloudTransactions);
+      hasCloudData = true;
+    }
+    if (Array.isArray(cloudAuthorizations)) {
       memoryStore.authorizations = cloudAuthorizations;
       persistLocalCache('authorizations', cloudAuthorizations);
+      notifySubscribers('AUTHORIZATIONS_CHANGED', cloudAuthorizations);
       hasCloudData = true;
     }
-    if (cloudSettings && cloudSettings.length > 0) {
+    if (Array.isArray(cloudSettings) && cloudSettings.length > 0) {
       const s = cloudSettings[0];
-      if (s.value) {
-        memoryStore.settings = { ...INITIAL_SETTINGS, ...s.value };
-      } else {
-        memoryStore.settings = { ...INITIAL_SETTINGS, ...s };
-      }
+      memoryStore.settings = { ...INITIAL_SETTINGS, ...(s.value || s) };
       persistLocalCache('settings', memoryStore.settings);
+      notifySubscribers('SETTINGS_CHANGED', memoryStore.settings);
       hasCloudData = true;
     }
-    if (cloudAuditLogs && cloudAuditLogs.length > 0) {
+    if (Array.isArray(cloudAuditLogs)) {
       memoryStore.auditLogs = cloudAuditLogs;
       persistLocalCache('auditLogs', cloudAuditLogs);
+      notifySubscribers('AUDIT_LOGS_CHANGED', cloudAuditLogs);
       hasCloudData = true;
     }
-    if (cloudUsers && cloudUsers.length > 0) {
-      let mergedUsers = cloudUsers.map((u) => ({
-        ...u,
-        serverVerified: Boolean(
-          u.authId &&
-            u.isActive !== false &&
-            u.membershipStatus !== 'pending_verification' &&
-            u.status !== 'pending_verification'
-        ),
-        localOnlyFallback: false,
-      }));
-      // Preserve currently authenticated staff/admin/student session profile if missing or reconciled
-      if (
-        memoryStore.currentUser &&
-        memoryStore.currentUser.role &&
-        !mergedUsers.some(
-          (u) =>
-            u.id === memoryStore.currentUser.id ||
-            (u.rollNumber && memoryStore.currentUser.rollNumber && u.rollNumber.toUpperCase() === memoryStore.currentUser.rollNumber.toUpperCase())
-        )
-      ) {
-        mergedUsers.push(memoryStore.currentUser);
-      }
+    if (Array.isArray(cloudUsers)) {
+      const mergedUsers = cloudUsers.map((cu) => {
+        const cleanRoll = String(cu.rollNumber || cu.roll_number || cu.username || '').trim().toUpperCase();
+        const prev = (memoryStore.users || []).find(
+          (u) => String(u.rollNumber || u.username || '').trim().toUpperCase() === cleanRoll
+        );
+        return prev
+          ? {
+              ...prev,
+              ...cu,
+              faceRegistered: Boolean(cu.faceRegistered || prev.faceRegistered),
+              fingerprintIds: prev.fingerprintIds || cu.fingerprintIds || [101, 102, 103],
+            }
+          : cu;
+      });
       memoryStore.users = mergedUsers;
-      persistLocalCache('users', mergedUsers);
+      await persistLocalCache('users', mergedUsers);
+      notifySubscribers('USERS_CHANGED', mergedUsers);
       hasCloudData = true;
     }
 
-    if (cloudStaffPresence && Array.isArray(cloudStaffPresence)) {
-      const cloudIds = new Set(cloudStaffPresence.map((p) => p.id));
-      const localOnly = (memoryStore.staffPresence || []).filter((p) => !cloudIds.has(p.id));
-      const merged = [...cloudStaffPresence, ...localOnly];
-      memoryStore.staffPresence = merged;
-      persistLocalCache('staffPresence', merged);
-      notifySubscribers('STAFF_PRESENCE_CHANGED', merged);
+    if (Array.isArray(cloudStaffPresence)) {
+      memoryStore.staffPresence = cloudStaffPresence;
+      persistLocalCache('staffPresence', cloudStaffPresence);
+      notifySubscribers('STAFF_PRESENCE_CHANGED', cloudStaffPresence);
       hasCloudData = true;
     }
 
     const portalCloudTables = [
-      [cloudProjects, 'projects'],
-      [cloudTeams, 'teams'],
-      [cloudAchievements, 'achievements'],
-      [cloudAnnouncements, 'announcements'],
-      [cloudEvents, 'events'],
-      [cloudComplaints, 'complaints'],
-      [cloudResearchPapers, 'researchPapers'],
-      [cloudSelfReflections, 'selfReflections'],
-      [cloudHolidays, 'holidays'],
-      [cloudDomains, 'domains'],
+      [cloudProjects, 'projects', 'PROJECTS_CHANGED'],
+      [cloudTeams, 'teams', 'TEAMS_CHANGED'],
+      [cloudAchievements, 'achievements', 'ACHIEVEMENTS_CHANGED'],
+      [cloudAnnouncements, 'announcements', 'ANNOUNCEMENTS_CHANGED'],
+      [cloudEvents, 'events', 'EVENTS_CHANGED'],
+      [cloudComplaints, 'complaints', 'COMPLAINTS_CHANGED'],
+      [cloudResearchPapers, 'researchPapers', 'PAPERS_CHANGED'],
+      [cloudSelfReflections, 'selfReflections', 'REFLECTIONS_CHANGED'],
+      [cloudHolidays, 'holidays', 'HOLIDAYS_CHANGED'],
+      [cloudDomains, 'domains', 'DOMAINS_CHANGED'],
     ];
 
-    for (const [rows, storeKey] of portalCloudTables) {
-      if (rows && rows.length > 0) {
-        memoryStore[storeKey] = mergeCloudRecords(rows, memoryStore[storeKey], {
-          shouldPreferLocal: (local) =>
-            local.syncStatus === 'pending_sync' || local.syncStatus === 'pending_retry',
-          keepLocalOnly: (local) =>
-            local.syncStatus === 'pending_sync' || local.syncStatus === 'pending_retry',
-        });
-        persistLocalCache(storeKey, memoryStore[storeKey]);
+    for (const [rows, storeKey, eventName] of portalCloudTables) {
+      if (Array.isArray(rows)) {
+        memoryStore[storeKey] = rows;
+        persistLocalCache(storeKey, rows);
+        notifySubscribers(eventName, rows);
         hasCloudData = true;
       }
     }
 
-    // Safe initial population: If cloud database was completely empty on first connection,
-    // seed the initial catalog so Supabase contains the starter inventory
-    if (!hasCloudData && cloudComponents && cloudComponents.length === 0) {
-      console.log('[Supabase] Initializing cloud catalog with baseline components...');
-      seedCloudDatabase();
-    }
-
     notifySubscribers('DATABASE_SYNCED', memoryStore);
   } catch (err) {
-    console.warn('[Supabase] Refresh from cloud failed, using cached data:', err);
-  }
-}
-
-/**
- * Helper to seed initial catalog to Supabase if the tables were empty.
- */
-async function seedCloudDatabase() {
-  try {
-    for (const cat of DEFAULT_CATEGORIES) {
-      await supabase.from('component_categories').upsert(toDbRow('component_categories', cat));
-    }
-    for (const c of INITIAL_COMPONENTS) {
-      await supabase.from('components').upsert(toDbRow('components', c));
-    }
-    for (const d of INITIAL_DEVICES) {
-      await supabase.from('devices').upsert(toDbRow('devices', d));
-    }
-    for (const u of INITIAL_USERS) {
-      await supabase.from('users').upsert(toDbRow('users', u));
-    }
-    await supabase.from('settings').upsert({
-      id: 'SETTING-001',
-      key: 'global_settings',
-      value: INITIAL_SETTINGS,
-      updated_at: new Date().toISOString(),
-    });
-  } catch (e) {
-    console.warn('[Supabase Seeding]:', e);
+    console.warn('[PostgreSQL DB] Refresh from server failed:', err);
   }
 }
 
@@ -1823,7 +1783,7 @@ export async function loginUser(identifier, password) {
   const cleanPassword = password.trim();
 
   // Authoritative PostgreSQL Database Authentication (passwords table)
-  const pgApiBase = typeof window !== 'undefined' ? '' : 'http://127.0.0.1:3001';
+  const pgApiBase = getApiBase();
   let res, data;
   try {
     res = await fetch(`${pgApiBase}/api/auth/login`, {
@@ -1838,8 +1798,8 @@ export async function loginUser(identifier, password) {
 
   // 1. If not found in table or password does not match -> DO NOT OPEN!
   if (!res.ok || !data || !data.success) {
-    if (data && data.error) {
-      throw new Error(data.error);
+    if (data && (data.detail || data.error)) {
+      throw new Error(data.detail || data.error);
     }
     // Client-side fallback if API endpoint is deploying or returning 404
     if (cleanId.toLowerCase() === 'admin' && cleanPassword === 'admin123') {
@@ -1869,18 +1829,23 @@ export async function loginUser(identifier, password) {
   if (!user) {
     user = {
       id: dbUser.id || cleanId,
-      rollNumber: dbUser.rollNumber || (dbUser.role === 'student' ? cleanId : ''),
+      rollNumber: dbUser.rollNumber || dbUser.username || cleanId,
       username: dbUser.username || cleanId,
       name: dbUser.name || cleanId,
       role: dbUser.role || 'student',
       department: dbUser.department || 'Electronics & Communication',
       mobileNumber: dbUser.mobileNumber || '',
+      email: dbUser.email || '',
       isActive: true,
       status: 'active',
       membershipStatus: 'active',
       serverVerified: true,
       localOnlyFallback: false,
-      faceRegistered: false,
+      faceRegistered: Boolean(dbUser.faceRegistered),
+      branch: dbUser.branch || dbUser.department || 'ECE',
+      year: dbUser.year || 2,
+      section: dbUser.section || 'A',
+      isCr: Boolean(dbUser.isCr),
       fingerprintIds: [101, 102, 103],
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -1894,9 +1859,18 @@ export async function loginUser(identifier, password) {
     user.role = dbUser.role || user.role;
     user.name = dbUser.name || user.name;
     if (dbUser.department) user.department = dbUser.department;
+    if (dbUser.branch) user.branch = dbUser.branch;
+    if (dbUser.year !== undefined && dbUser.year !== null) user.year = dbUser.year;
+    if (dbUser.section) user.section = dbUser.section;
+    if (dbUser.faceRegistered !== undefined) user.faceRegistered = Boolean(dbUser.faceRegistered);
+    if (dbUser.isCr !== undefined) user.isCr = Boolean(dbUser.isCr);
     if (dbUser.mobileNumber) user.mobileNumber = dbUser.mobileNumber;
+    if (dbUser.email) user.email = dbUser.email;
   }
 
+  if (data.token && typeof localStorage !== 'undefined') {
+    localStorage.setItem('vrsec_auth_token', data.token);
+  }
   saveToLocalStorage(STORAGE_KEYS.USERS, memoryStore.users);
   setCurrentUser(user);
   logAuditEvent({
@@ -1935,6 +1909,9 @@ export async function logoutUser() {
       details: `${user.name} signed out.`,
     });
   }
+  if (typeof localStorage !== 'undefined') {
+    localStorage.removeItem('vrsec_auth_token');
+  }
   setCurrentUser(null);
 }
 
@@ -1948,10 +1925,25 @@ export function getStudents() {
   );
 }
 
+export function isFacultyAccount(user) {
+  if (!user) return false;
+  return ['faculty', 'mentor', 'teacher'].includes((user.role || '').trim().toLowerCase());
+}
+
+export function getFacultyUsers() {
+  return memoryStore.users.filter((u) => isFacultyAccount(u));
+}
+
 export function getUserByRoll(rollNumber) {
   if (!rollNumber) return null;
   const cleanRoll = rollNumber.trim().toUpperCase();
-  return memoryStore.users.find((u) => u.rollNumber && u.rollNumber.toUpperCase() === cleanRoll) || null;
+  return (
+    memoryStore.users.find(
+      (u) =>
+        (u.rollNumber && u.rollNumber.toUpperCase() === cleanRoll) ||
+        (u.username && u.username.toUpperCase() === cleanRoll)
+    ) || null
+  );
 }
 export const getStudentByRoll = getUserByRoll;
 
@@ -1962,8 +1954,8 @@ export const getStudentByRoll = getUserByRoll;
 export function registerBiometricUserIfMissing(rollNumber, name) {
   if (!rollNumber) return null;
   const cleanRoll = rollNumber.trim().toUpperCase();
-  if (cleanRoll.length !== 10) {
-    console.warn(`[Biometric User] Ignored invalid roll number "${cleanRoll}": roll numbers must be strictly 10 characters.`);
+  if (!cleanRoll || cleanRoll.length > 50) {
+    console.warn(`[Biometric User] Ignored invalid roll number "${cleanRoll}".`);
     return null;
   }
   const cleanName = (name && name !== 'Unknown Person') ? name.trim() : `Student ${cleanRoll}`;
@@ -1974,7 +1966,7 @@ export function registerBiometricUserIfMissing(rollNumber, name) {
   }
 
   // Add directly to PostgreSQL passwords table
-  const pgApiBase = typeof window !== 'undefined' ? '' : 'http://127.0.0.1:3001';
+  const pgApiBase = getApiBase();
   try {
     fetch(`${pgApiBase}/api/auth/signup`, {
       method: 'POST',
@@ -2115,7 +2107,7 @@ async function provisionSupabaseLoginDirect({
   notifySubscribers('USERS_SYNCED', memoryStore.users);
 
   try {
-    const pgApiBase = typeof window !== 'undefined' ? '' : 'http://127.0.0.1:3001';
+    const pgApiBase = getApiBase();
     await fetch(`${pgApiBase}/api/auth/update-account`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -2131,7 +2123,7 @@ async function provisionSupabaseLoginDirect({
       }),
     });
   } catch (err) {
-    console.warn('[Neon Provisioning Warning]:', err.message);
+    console.warn('[PostgreSQL Provisioning Warning]:', err.message);
   }
 
   return { ok: true, user: newUser };
@@ -2141,7 +2133,9 @@ export async function registerStudentFirstVisit({
   name,
   rollNumber,
   mobileNumber,
+  email = '',
   password,
+  relativePhone = '',
   fingerprintIds = [],
   fingerLabels = ['Right Thumb', 'Right Index', 'Left Index'],
   faceRegistered = false,
@@ -2151,36 +2145,43 @@ export async function registerStudentFirstVisit({
   academicYearAtStart = null,
   idCardValidityYear = null,
   branch = '',
+  year = null,
+  section = 'A',
   role = 'student',
 }) {
   const cleanRoll = rollNumber.trim().toUpperCase();
   const cleanName = name.trim();
+  const cleanEmail = (email || '').trim();
+  const cleanRelPhone = String(relativePhone || '').replace(/\D/g, '');
   const cleanRole =
-    role === 'admin' || role === 'substitute_admin' || role === 'sir' || role === 'staff'
+    role === 'admin' ||
+    role === 'substitute_admin' ||
+    role === 'sir' ||
+    role === 'staff' ||
+    role === 'faculty' ||
+    role === 'mentor' ||
+    role === 'teacher'
       ? role
       : 'student';
+  const isFaculty = cleanRole === 'faculty' || cleanRole === 'mentor' || cleanRole === 'teacher';
 
-  if (!cleanRoll) throw new Error('Roll Number is required.');
-  if (cleanRole === 'student' && cleanRoll.length !== 10) {
-    throw new Error('Student Roll Number must be strictly 10 characters (e.g. 238W1A0477).');
+  if (!cleanRoll) throw new Error(isFaculty ? 'Faculty ID / Username is required.' : 'Roll Number is required.');
+  if (cleanRole === 'student' && cleanRoll.length > 50) {
+    throw new Error('Student Roll Number must be 50 characters or fewer.');
   }
-  if (!cleanName) throw new Error('Student Name is required.');
+  if (!cleanName) throw new Error('Full Name is required.');
+  if (isFaculty && cleanRelPhone.length !== 10) {
+    throw new Error('Closest relative 10-digit phone number is mandatory for faculty registration.');
+  }
   if (!password || password.trim().length < 6) {
     throw new Error('Password must be at least 6 characters long.');
   }
 
-  // Check Storage Protection Mode
-  const storageStatus = getDatabaseStorageStatus();
-  const perm = validateStorageWrite('REGISTER_STUDENT', storageStatus);
-  if (!perm.allowed) {
-    throw new Error(perm.message);
-  }
-
-  // Calculate explicit retention based strictly on journey start date and year
-  const journeyStartDate = incubationStartDate || new Date().toISOString().slice(0, 10);
-  const startYear = academicYearAtStart ? Number(academicYearAtStart) : null;
-  const retentionYears = startYear ? calculateRetentionYears(startYear) : null;
-  const retentionEndDate = (journeyStartDate && startYear)
+  // Faculty accounts never have a retention plan, year, or section
+  const journeyStartDate = isFaculty ? null : (incubationStartDate || new Date().toISOString().slice(0, 10));
+  const startYear = isFaculty ? null : (academicYearAtStart ? Number(academicYearAtStart) : null);
+  const retentionYears = isFaculty ? null : (startYear ? calculateRetentionYears(startYear) : null);
+  const retentionEndDate = (!isFaculty && journeyStartDate && startYear)
     ? calculateRetentionEndDate(journeyStartDate, startYear)
     : null;
 
@@ -2194,52 +2195,58 @@ export async function registerStudentFirstVisit({
           Math.floor(100 + Math.random() * 800),
         ];
 
-  // 0. Primary PostgreSQL Authentication: Save / Upsert Student into public.passwords table
-  const pgApiBase = typeof window !== 'undefined' ? '' : 'http://127.0.0.1:3001';
+  // 0. Primary PostgreSQL Authentication: Save / Upsert into public.passwords table
+  const pgApiBase = getApiBase();
   let pgSuccess = false;
-  try {
-    const signupRes = await fetch(`${pgApiBase}/api/auth/signup`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        roll_number: cleanRoll,
-        password: password.trim(),
-        student_name: cleanName,
-        department: department || branch || 'Electronics & Communication',
-        phone_number: mobileNumber || '',
-        role: cleanRole,
-      }),
-    });
-    const signupData = await signupRes.json().catch(() => null);
-    if (signupRes.ok && signupData?.success) {
-      pgSuccess = true;
-    }
-  } catch (pgErr) {
-    console.warn('[PostgreSQL registerStudentFirstVisit]:', pgErr.message);
+  const signupRes = await fetch(`${pgApiBase}/api/auth/signup`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      roll_number: cleanRoll,
+      password: password.trim(),
+      student_name: cleanName,
+      email: cleanEmail || null,
+      department: department || branch || 'Electronics & Communication',
+      branch: branch || department || 'ECE',
+      year: isFaculty ? null : (year !== null && year !== undefined ? Number(year) : (startYear || 2)),
+      section: isFaculty ? null : (section || 'A'),
+      phone_number: mobileNumber || '',
+      role: cleanRole,
+      academic_year_at_start: startYear,
+      relative_phone: isFaculty ? cleanRelPhone : null,
+    }),
+  });
+  const signupData = await signupRes.json().catch(() => null);
+  if (!signupRes.ok || !signupData?.success) {
+    throw new Error(signupData?.detail || signupData?.error || 'Failed to register account in PostgreSQL.');
   }
+  pgSuccess = true;
 
-  // Create verified and active student profile
+  // Create verified profile in local cache (never store plaintext faculty password in admin cache)
   const registeredUser = {
     id: cleanRoll,
     name: cleanName,
     rollNumber: cleanRoll,
+    email: cleanEmail,
     mobileNumber: mobileNumber || '',
     department: department || branch || 'Electronics & Communication',
     branch: branch || department || '',
-    fingerprintIds: fIds,
-    fingerLabels,
+    year: isFaculty ? null : (year || startYear || 2),
+    section: isFaculty ? null : (section || 'A'),
+    fingerprintIds: isFaculty ? [] : fIds,
+    fingerLabels: isFaculty ? [] : fingerLabels,
     faceRegistered: false,
     facePhotoUrl: facePhotoUrl || null,
     incubationStartDate: journeyStartDate,
-    academicYearAtStart: startYear || 1,
-    retentionPeriodYears: retentionYears || 4,
+    academicYearAtStart: startYear,
+    retentionPeriodYears: retentionYears,
     retentionEndDate,
     status: 'active',
     membershipStatus: 'active',
     verificationStatus: 'verified',
     role: cleanRole,
     isActive: true,
-    serverVerified: true,
+    serverVerified: pgSuccess,
     localOnlyFallback: false,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
@@ -2258,9 +2265,9 @@ export async function registerStudentFirstVisit({
   logAuditEvent({
     actorName: memoryStore.currentUser?.name || 'Administrator',
     actorRole: memoryStore.currentUser?.role || 'Admin',
-    action: 'Student Registered',
+    action: isFaculty ? 'Faculty Registered' : 'Student Registered',
     targetRoll: cleanRoll,
-    details: `Admin registered ${cleanName} (${cleanRoll}) directly into PostgreSQL database passwords table.`,
+    details: `Admin registered ${cleanName} (${cleanRoll}, role: ${cleanRole}) into PostgreSQL passwords table.`,
   });
 
   notifySubscribers('USER_REGISTERED', registeredUser);
@@ -2569,6 +2576,51 @@ export async function registerStudentFirstVisit({
   return newUser;
 }
 
+async function deleteAccountById(rollNumber, actor, label = 'Account') {
+  const cleanId = (rollNumber || '').trim();
+  if (!cleanId) throw new Error('Account ID is required.');
+  const token = typeof localStorage !== 'undefined' ? localStorage.getItem('vrsec_auth_token') : null;
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-Actor-Id': String(actor?.username || actor?.rollNumber || actor?.id || ''),
+    'X-Actor-Role': String(actor?.role || ''),
+  };
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+
+  const res = await fetch(`/api/auth/accounts/${encodeURIComponent(cleanId)}`, {
+    method: 'DELETE',
+    headers,
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.success) {
+    throw new Error(data?.detail || data?.error || `Failed to delete ${label.toLowerCase()} account.`);
+  }
+
+  memoryStore.users = memoryStore.users.filter(
+    (u) => (u.rollNumber || u.username || u.id || '').toUpperCase() !== cleanId.toUpperCase()
+  );
+  saveToLocalStorage(STORAGE_KEYS.USERS, memoryStore.users);
+  logAuditEvent({
+    actorName: actor?.name || 'Admin',
+    actorRole: actor?.role || 'admin',
+    action: `${label} Deleted`,
+    targetRoll: cleanId,
+    details: `Primary Admin deleted ${label.toLowerCase()} account ${cleanId}.`,
+  });
+  notifySubscribers('USER_DELETED', { rollNumber: cleanId });
+  return data;
+}
+
+export async function deleteFacultyAccount(rollNumber, actor) {
+  return deleteAccountById(rollNumber, actor, 'Faculty');
+}
+
+export async function deleteStudentAccount(rollNumber, actor) {
+  return deleteAccountById(rollNumber, actor, 'Student');
+}
+
 /**
  * Generates / repairs a Supabase Auth login and active public.users profile
  * for an existing local-only or unlinked account (e.g. pending_verification accounts).
@@ -2587,7 +2639,7 @@ export async function resetStudentPassword(rollNumber, newPassword, actorName = 
   const cleanPass = String(newPassword).trim();
 
   // Save directly to PostgreSQL passwords table
-  const pgApiBase = typeof window !== 'undefined' ? '' : 'http://127.0.0.1:3001';
+  const pgApiBase = getApiBase();
   let updateSuccess = false;
   try {
     const res = await fetch(`${pgApiBase}/api/auth/reset-password`, {
@@ -2664,10 +2716,27 @@ export async function resetStudentPassword(rollNumber, newPassword, actorName = 
 }
 
 export async function updateStudentAccount(rollNumber, updates, actor) {
-  const idx = memoryStore.users.findIndex((u) => u.rollNumber && u.rollNumber.toUpperCase() === rollNumber.trim().toUpperCase());
+  const targetRoll = String(rollNumber || '').trim().toUpperCase();
+  const idx = memoryStore.users.findIndex(
+    (u) => String(u.rollNumber || u.username || '').trim().toUpperCase() === targetRoll
+  );
   if (idx === -1) throw new Error('Student account not found.');
 
   const current = memoryStore.users[idx];
+  const requestedNewRoll = updates.rollNumber !== undefined
+    ? String(updates.rollNumber || '').trim().toUpperCase()
+    : targetRoll;
+  if (!requestedNewRoll || requestedNewRoll.length > 50) {
+    throw new Error('Roll Number must be between 1 and 50 characters.');
+  }
+  if (requestedNewRoll !== targetRoll) {
+    const duplicate = memoryStore.users.find(
+      (u, i) => i !== idx && String(u.rollNumber || u.username || '').trim().toUpperCase() === requestedNewRoll
+    );
+    if (duplicate) {
+      throw new Error(`Roll Number ${requestedNewRoll} is already assigned to another account.`);
+    }
+  }
   const newStartDate = updates.incubationStartDate !== undefined ? updates.incubationStartDate : current.incubationStartDate;
   const newYearAtStart = updates.academicYearAtStart !== undefined
     ? (updates.academicYearAtStart ? Number(updates.academicYearAtStart) : null)
@@ -2680,7 +2749,10 @@ export async function updateStudentAccount(rollNumber, updates, actor) {
 
   const updated = {
     ...current,
+    rollNumber: requestedNewRoll,
+    username: current.username && current.username.toUpperCase() === targetRoll ? requestedNewRoll : current.username,
     name: updates.name ? updates.name.trim() : current.name,
+    email: updates.email !== undefined ? updates.email.trim() : current.email,
     mobileNumber: updates.mobileNumber !== undefined ? updates.mobileNumber.trim() : current.mobileNumber,
     department: updates.department !== undefined ? updates.department.trim() : current.department,
     role: updates.role || current.role,
@@ -2693,14 +2765,49 @@ export async function updateStudentAccount(rollNumber, updates, actor) {
   };
 
   memoryStore.users[idx] = updated;
-  persistLocalCache('users', memoryStore.users);
+  if (requestedNewRoll !== targetRoll && Array.isArray(memoryStore.visits)) {
+    memoryStore.visits = memoryStore.visits.map((v) =>
+      v && String(v.studentRoll || '').trim().toUpperCase() === targetRoll
+        ? { ...v, studentRoll: requestedNewRoll }
+        : v
+    );
+    await persistLocalCache('visits', memoryStore.visits);
+  }
+  await persistLocalCache('users', memoryStore.users);
 
-  await executeCloudMutation({
+  const cloudRes = await executeCloudMutation({
     table: 'users',
     action: 'update',
     id: updated.id,
     data: updated,
   });
+
+  let authPersisted = false;
+  if (!cloudRes?.success || updates.incubationStartDate !== undefined || updates.academicYearAtStart !== undefined || requestedNewRoll !== targetRoll) {
+    try {
+      const authRes = await fetch('/api/auth/update-account', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          roll_number: targetRoll,
+          new_roll_number: requestedNewRoll !== targetRoll ? requestedNewRoll : undefined,
+          student_name: updated.name,
+          email: updated.email,
+          department: updated.department,
+          phone_number: updated.mobileNumber || null,
+          role: updated.role || 'student',
+          academic_year_at_start: updated.academicYearAtStart,
+          incubation_start_date: updated.incubationStartDate || null,
+        }),
+      });
+      if (authRes.ok) {
+        const authJson = await authRes.json().catch(() => null);
+        authPersisted = Boolean(authJson?.success);
+      }
+    } catch (_) {}
+  }
+
+  updated._serverPersisted = Boolean(cloudRes?.success || authPersisted);
 
   logAuditEvent({
     actorName: actor?.name || 'Admin',
@@ -2842,16 +2949,51 @@ export function getLabVisits() {
   return memoryStore.visits;
 }
 
+export async function lookupRegisteredFaculty(employeeId) {
+  if (!employeeId || typeof employeeId !== 'string') return null;
+  const cleanId = employeeId.trim().toUpperCase();
+  const localMatch = memoryStore.users.find(
+    (u) =>
+      isFacultyAccount(u) &&
+      ((u.rollNumber && u.rollNumber.toUpperCase() === cleanId) ||
+        (u.username && u.username.toUpperCase() === cleanId))
+  );
+  if (localMatch) return localMatch;
+
+  const pgApiBase = getApiBase();
+  try {
+    const res = await fetch(`${pgApiBase}/api/auth/faculty-lookup/${encodeURIComponent(employeeId.trim())}`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (data?.found && data.faculty) {
+      const facUser = {
+        id: cleanId,
+        rollNumber: cleanId,
+        username: data.faculty.employee_id || cleanId,
+        name: data.faculty.name,
+        role: data.faculty.role || 'faculty',
+        department: data.faculty.department || 'Academic Department',
+        isActive: true,
+        status: 'active',
+        serverVerified: true,
+      };
+      memoryStore.users.push(facUser);
+      saveToLocalStorage(STORAGE_KEYS.USERS, memoryStore.users);
+      return facUser;
+    }
+  } catch (_) {}
+  return null;
+}
+
 export async function recordLabEntry(rollNumber, entryMethod = 'face') {
   if (!rollNumber || typeof rollNumber !== 'string') {
-    throw new Error('Valid student roll number is strictly required.');
+    throw new Error('Valid student roll number or faculty employee ID is strictly required.');
   }
   const cleanRoll = rollNumber.trim().toUpperCase();
-  if (cleanRoll.length !== 10) {
-    throw new Error('Student Roll Number must be strictly 10 characters (e.g. 238W1A0477).');
-  }
   const user = getUserByRoll(cleanRoll);
-  if (!user) throw new Error(`Student with Roll Number ${cleanRoll} not registered.`);
+  if (!user) {
+    throw new Error(`Student with Roll Number ${cleanRoll} not registered.`);
+  }
 
   cleanupStaleVisitsForStudent(user.rollNumber);
 
@@ -3029,23 +3171,28 @@ export async function recordLabExit(rollNumber, exitMethod = 'face') {
  */
 export async function toggleLabAttendance(rollNumber, method = 'face', actor = null) {
   if (!rollNumber || typeof rollNumber !== 'string') {
-    throw new Error('Valid student roll number is strictly required.');
+    throw new Error('Valid student roll number or faculty employee ID is strictly required.');
   }
   const cleanRoll = rollNumber.trim().toUpperCase();
-  if (cleanRoll.length !== 10) {
-    throw new Error('Student Roll Number must be strictly 10 characters (e.g. 238W1A0477).');
+  let user = getUserByRoll(cleanRoll);
+  const isEmployeeMethod = String(method || '').toLowerCase().includes('employee');
+  if (!user && isEmployeeMethod) {
+    user = await lookupRegisteredFaculty(cleanRoll);
   }
-  const user = getUserByRoll(cleanRoll);
+  const isFac = isFacultyAccount(user);
   if (!user) {
+    if (isEmployeeMethod) {
+      throw new Error(`Employee ID "${cleanRoll}" is not registered as Faculty. Unregistered teachers/guests must use Guest / Visitor Attendance.`);
+    }
     throw new Error(`Student with Roll Number "${cleanRoll}" is not registered in the system.`);
   }
 
-  cleanupStaleVisitsForStudent(user.rollNumber);
+  cleanupStaleVisitsForStudent(user.rollNumber || cleanRoll);
 
   const now = new Date();
   const todayKey = toLocalDateKey(now);
 
-  // Check if student currently has an active open visit ('inside' and no exitTime)
+  // Check if user currently has an active open visit ('inside' and no exitTime)
   const activeIdx = (memoryStore.visits || []).findIndex(
     (v) =>
       v &&
@@ -3056,8 +3203,11 @@ export async function toggleLabAttendance(rollNumber, method = 'face', actor = n
       toLocalDateKey(v.entryTime) === todayKey
   );
 
-  const normalizedMethod =
-    method.toLowerCase().includes('face') ? 'Face Recognition' : 'Manual Roll Number';
+  const normalizedMethod = isEmployeeMethod
+    ? 'Employee ID'
+    : method.toLowerCase().includes('face')
+    ? 'Face Recognition'
+    : 'Manual Roll Number';
 
   if (activeIdx === -1) {
     // -------------------------------------------------------------------------
@@ -3276,9 +3426,12 @@ export async function executeAutoEndOfDayCheckout(options = {}) {
 }
 
 export function getStudentsCurrentlyInside() {
-  const insideVisits = (memoryStore.visits || []).filter(
-    (v) => v && v.status === 'inside' && v.studentRoll && v.studentRoll !== '77' && v.studentRoll.length === 10
-  );
+  const insideVisits = (memoryStore.visits || []).filter((v) => {
+    if (!v || v.status !== 'inside' || !v.studentRoll) return false;
+    const matchedUser = getUserByRoll(v.studentRoll);
+    if (isFacultyAccount(matchedUser)) return false;
+    return Boolean(String(v.studentRoll).trim());
+  });
   const now = Date.now();
 
   return insideVisits.map((v) => {
@@ -3289,6 +3442,30 @@ export function getStudentsCurrentlyInside() {
 
     return {
       ...v,
+      elapsedMinutes,
+      durationText,
+    };
+  });
+}
+
+export function getFacultyCurrentlyInside() {
+  const insideVisits = (memoryStore.visits || []).filter((v) => {
+    if (!v || v.status !== 'inside' || !v.studentRoll) return false;
+    const matchedUser = getUserByRoll(v.studentRoll);
+    return isFacultyAccount(matchedUser) || String(v.entryMethod || '').toLowerCase().includes('employee');
+  });
+  const now = Date.now();
+
+  return insideVisits.map((v) => {
+    const matchedUser = getUserByRoll(v.studentRoll);
+    const elapsedMinutes = Math.max(0, Math.round((now - new Date(v.entryTime).getTime()) / 60000));
+    const hours = Math.floor(elapsedMinutes / 60);
+    const mins = elapsedMinutes % 60;
+    const durationText = hours > 0 ? `${hours}h ${mins}m` : `${mins}m`;
+
+    return {
+      ...v,
+      department: matchedUser?.department || 'Academic Department',
       elapsedMinutes,
       durationText,
     };
@@ -3315,7 +3492,7 @@ export async function recordVisitorLabEntry({
     throw new Error('Full Name, Department/Organization, and Purpose of Visit are required.');
   }
 
-  const pgApiBase = typeof window !== 'undefined' ? '' : 'http://127.0.0.1:3001';
+  const pgApiBase = getApiBase();
   const payload = {
     full_name: fullName.trim(),
     visitor_type: visitorType || 'Visiting Faculty',
@@ -3338,6 +3515,11 @@ export async function recordVisitorLabEntry({
       throw new Error(data.error || 'Failed to record visitor entry in PostgreSQL.');
     }
 
+    if (data.visitor) {
+      if (!Array.isArray(memoryStore.visitorAttendance)) memoryStore.visitorAttendance = [];
+      memoryStore.visitorAttendance.unshift(data.visitor);
+    }
+
     logAuditEvent({
       actorName: fullName.trim(),
       actorRole: visitorType || 'Guest / Visitor',
@@ -3355,7 +3537,7 @@ export async function recordVisitorLabEntry({
 
 export async function recordVisitorLabExit(visitorId, actor = null) {
   if (!visitorId) throw new Error('Visitor ID is required.');
-  const pgApiBase = typeof window !== 'undefined' ? '' : 'http://127.0.0.1:3001';
+  const pgApiBase = getApiBase();
 
   try {
     const res = await fetch(`${pgApiBase}/api/visitors/exit`, {
@@ -3366,6 +3548,19 @@ export async function recordVisitorLabExit(visitorId, actor = null) {
     const data = await res.json();
     if (!res.ok || !data.success) {
       throw new Error(data.error || 'Failed to record visitor exit in PostgreSQL.');
+    }
+
+    if (data.visitor && Array.isArray(memoryStore.visitorAttendance)) {
+      memoryStore.visitorAttendance = memoryStore.visitorAttendance.map((vis) =>
+        vis.visitor_id === visitorId || vis.id === visitorId
+          ? {
+              ...vis,
+              status: data.visitor.status || 'completed',
+              exit_time: data.visitor.exit_time,
+              duration_minutes: data.visitor.duration_minutes,
+            }
+          : vis
+      );
     }
 
     logAuditEvent({
@@ -3384,7 +3579,7 @@ export async function recordVisitorLabExit(visitorId, actor = null) {
 }
 
 export async function fetchActiveVisitors() {
-  const pgApiBase = typeof window !== 'undefined' ? '' : 'http://127.0.0.1:3001';
+  const pgApiBase = getApiBase();
   try {
     const res = await fetch(`${pgApiBase}/api/visitors/active`);
     if (!res.ok) return [];
@@ -3397,7 +3592,7 @@ export async function fetchActiveVisitors() {
 }
 
 export async function fetchVisitorHistory(limit = 150) {
-  const pgApiBase = typeof window !== 'undefined' ? '' : 'http://127.0.0.1:3001';
+  const pgApiBase = getApiBase();
   try {
     const res = await fetch(`${pgApiBase}/api/visitors/history?limit=${limit}`);
     if (!res.ok) return [];
@@ -3459,8 +3654,12 @@ export async function deleteHoliday(id, currentUser) {
   notifySubscribers('HOLIDAYS_CHANGED', memoryStore.holidays);
 }
 
+// NOTE: Streak system deactivated per user request.
+// Can be fully restored/re-enabled upon request.
+export const STREAKS_ENABLED = false;
+
 export function calculateStudentStreak(rollNumber) {
-  if (!rollNumber) return 0;
+  if (!STREAKS_ENABLED || !rollNumber) return 0;
   const cleanRoll = rollNumber.trim().toUpperCase();
   const visits = (memoryStore.visits || []).filter(
     (v) => v && v.studentRoll && v.studentRoll.toUpperCase() === cleanRoll
@@ -3658,7 +3857,7 @@ export function getStudentPersonalStats(rollNumber) {
     ? Math.round(totalMinutes / completedVisits.length)
     : 0;
 
-  const workingDayStreak = calculateStudentStreak(cleanRoll);
+  const workingDayStreak = STREAKS_ENABLED ? calculateStudentStreak(cleanRoll) : 0;
 
   const studentProjects = (memoryStore.projects || []).filter(
     (p) =>
@@ -3720,11 +3919,56 @@ export function getStudentPersonalStats(rollNumber) {
  * Preserves individual visit records and computes daily session counts.
  */
 export function getAttendanceHistoryByDateRange(startDateStr = null, endDateStr = null) {
-  const allVisits = [...memoryStore.visits];
+  const allVisits = [...(memoryStore.visits || [])];
+  const allVisitors = [...(memoryStore.visitorAttendance || [])];
+
+  // Unified attendance records: Students + Registered Faculty + Visitors
+  const combinedRaw = [
+    ...allVisits.map((v) => {
+      const matchedUser = getUserByRoll(v.studentRoll);
+      const isFac = isFacultyAccount(matchedUser) || String(v.entryMethod || '').toLowerCase().includes('employee');
+      return {
+        kind: isFac ? 'Faculty' : 'Student',
+        id: v.id,
+        name: matchedUser?.name || v.studentName || (isFac ? 'Faculty' : 'Student'),
+        identifier: v.studentRoll,
+        department: isFac ? (matchedUser?.department || 'Academic Dept') : (matchedUser?.branch || 'ECE'),
+        entryTimeIso: v.entryTime || v.entry_time,
+        exitTimeIso: v.exitTime || v.exit_time,
+        durationFormatted: v.durationFormatted,
+        durationMinutes: v.durationMinutes ?? v.duration_minutes,
+        durationSeconds: v.durationSeconds,
+        status: v.status,
+        autoClosed: Boolean(v.autoClosed),
+        entryMethod: v.entryMethod || (isFac ? 'Employee ID' : 'Manual'),
+        flaggedForAdminReview: Boolean(v.flaggedForAdminReview),
+        adminReviewReason: v.adminReviewReason || null,
+        rawVisit: v,
+      };
+    }),
+    ...allVisitors.map((vis) => ({
+      kind: 'Visitor',
+      id: vis.visitor_id || `VIS-${vis.id}`,
+      name: vis.full_name || vis.fullName || 'Visitor',
+      identifier: vis.visitor_id || `VIS-${vis.id}`,
+      department: vis.organization_or_dept || vis.organizationOrDept || vis.visitor_type || 'External',
+      entryTimeIso: vis.entry_time || vis.entryTime,
+      exitTimeIso: vis.exit_time || vis.exitTime,
+      durationFormatted: null,
+      durationMinutes: vis.duration_minutes ?? vis.durationMinutes,
+      durationSeconds: null,
+      status: vis.status || 'inside',
+      autoClosed: false,
+      entryMethod: vis.visitor_type || 'Visitor Attendance',
+      flaggedForAdminReview: false,
+      adminReviewReason: null,
+      rawVisit: vis,
+    })),
+  ];
 
   // Filter within date range using local calendar day key
-  const filtered = allVisits.filter((v) => {
-    const k = toLocalDateKey(v.entryTime);
+  const filtered = combinedRaw.filter((item) => {
+    const k = toLocalDateKey(item.entryTimeIso);
     if (!k) return false;
     if (startDateStr && k < startDateStr) return false;
     if (endDateStr && k > endDateStr) return false;
@@ -3732,77 +3976,90 @@ export function getAttendanceHistoryByDateRange(startDateStr = null, endDateStr 
   });
 
   // Sort newest first
-  filtered.sort((a, b) => new Date(b.entryTime).getTime() - new Date(a.entryTime).getTime());
+  filtered.sort((a, b) => new Date(b.entryTimeIso).getTime() - new Date(a.entryTimeIso).getTime());
 
-  // Count visits per student per date to provide daily summary count
-  const studentDayCountMap = {};
-  filtered.forEach((v) => {
-    const k = `${toLocalDateKey(v.entryTime)}_${v.studentRoll?.toUpperCase()}`;
-    studentDayCountMap[k] = (studentDayCountMap[k] || 0) + 1;
+  // Count visits per identifier per date
+  const dayCountMap = {};
+  filtered.forEach((item) => {
+    const k = `${toLocalDateKey(item.entryTimeIso)}_${String(item.identifier || item.id).toUpperCase()}`;
+    dayCountMap[k] = (dayCountMap[k] || 0) + 1;
   });
 
-  const uniqueRolls = new Set();
+  const uniqueStudents = new Set();
+  const uniqueFaculty = new Set();
+  const uniqueVisitors = new Set();
   let totalCompletedMinutes = 0;
 
-  const records = filtered.map((v, index) => {
-    const studentUser = getUserByRoll(v.studentRoll);
-    const dateKey = toLocalDateKey(v.entryTime);
-    uniqueRolls.add(v.studentRoll?.toUpperCase());
+  const records = filtered.map((item, index) => {
+    const dateKey = toLocalDateKey(item.entryTimeIso);
+    const upperId = String(item.identifier || item.id).toUpperCase();
+    if (item.kind === 'Faculty') uniqueFaculty.add(upperId);
+    else if (item.kind === 'Visitor') uniqueVisitors.add(upperId);
+    else uniqueStudents.add(upperId);
 
-    const entryDate = dateKey;
-    const entryTime = v.entryTime ? new Date(v.entryTime).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '-';
-    const exitTime = v.exitTime
-      ? new Date(v.exitTime).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-      : (v.status === 'inside' ? 'Currently Inside' : 'Incomplete / No Exit');
+    const entryTime = item.entryTimeIso
+      ? new Date(item.entryTimeIso).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+      : '-';
+    const exitTime = item.exitTimeIso
+      ? new Date(item.exitTimeIso).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+      : item.status === 'inside'
+      ? 'Currently Inside'
+      : 'Incomplete / No Exit';
 
-    let durationText = v.durationFormatted;
+    let durationText = item.durationFormatted;
     if (!durationText) {
-      if (v.status === 'inside') {
-        const { durationFormatted } = calculateVisitDuration(v.entryTime, new Date());
+      if (item.status === 'inside') {
+        const { durationFormatted } = calculateVisitDuration(item.entryTimeIso, new Date());
         durationText = `${durationFormatted} (Active)`;
-      } else if (v.status === 'completed' && v.durationMinutes) {
-        durationText = `${v.durationMinutes} mins`;
+      } else if (item.status === 'completed' && item.durationMinutes != null) {
+        durationText = `${item.durationMinutes} mins`;
       } else {
         durationText = 'Incomplete';
       }
     }
 
-    if (v.status === 'completed' && v.durationMinutes) {
-      totalCompletedMinutes += v.durationMinutes;
+    if (item.status === 'completed' && item.durationMinutes) {
+      totalCompletedMinutes += Number(item.durationMinutes) || 0;
     }
 
-    const sessionCount = studentDayCountMap[`${dateKey}_${v.studentRoll?.toUpperCase()}`] || 1;
+    const sessionCount = dayCountMap[`${dateKey}_${upperId}`] || 1;
 
     let displayStatus = 'Completed';
-    if (v.status === 'inside') displayStatus = 'Currently Inside';
-    else if (v.status === 'incomplete' || v.autoClosed) displayStatus = 'Incomplete';
+    if (item.status === 'inside') displayStatus = 'Currently Inside';
+    else if (item.status === 'incomplete' || item.autoClosed) displayStatus = 'Incomplete';
 
     return {
       serialNumber: index + 1,
-      id: v.id,
-      studentName: studentUser?.name || v.studentName || 'Student',
-      rollNumber: v.studentRoll,
-      department: studentUser?.branch || 'ECE',
-      attendanceDate: entryDate,
+      id: item.id,
+      attendeeType: item.kind,
+      studentName: item.name,
+      rollNumber: item.identifier,
+      department: item.department,
+      attendanceDate: dateKey,
       entryTime,
       exitTime,
       duration: durationText,
-      durationMinutes: v.durationMinutes,
-      durationSeconds: v.durationSeconds,
+      durationMinutes: item.durationMinutes,
+      durationSeconds: item.durationSeconds,
       visitStatus: displayStatus,
-      rawStatus: v.status,
-      entryMethod: v.entryMethod || 'Manual',
+      rawStatus: item.status,
+      entryMethod: item.entryMethod,
       visitsCountOnDate: sessionCount,
-      flaggedForAdminReview: Boolean(v.flaggedForAdminReview),
-      adminReviewReason: v.adminReviewReason || null,
-      rawVisit: v,
+      flaggedForAdminReview: item.flaggedForAdminReview,
+      adminReviewReason: item.adminReviewReason,
+      rawVisit: item.rawVisit,
     };
   });
+
+  const totalUniqueAll = new Set([...uniqueStudents, ...uniqueFaculty, ...uniqueVisitors]).size;
 
   return {
     records,
     totalVisits: records.length,
-    totalUniqueStudents: uniqueRolls.size,
+    totalUniqueStudents: totalUniqueAll,
+    totalStudentsCount: records.filter((r) => r.attendeeType === 'Student').length,
+    totalFacultyCount: records.filter((r) => r.attendeeType === 'Faculty').length,
+    totalVisitorsCount: records.filter((r) => r.attendeeType === 'Visitor').length,
     totalHours: (totalCompletedMinutes / 60).toFixed(1),
     startDate: startDateStr,
     endDate: endDateStr,
@@ -4397,13 +4654,6 @@ export function getCategoryBreadcrumb(componentOrId) {
 }
 
 export async function addComponent(componentData, actor) {
-  // Check Storage Protection Mode
-  const storageStatus = getDatabaseStorageStatus();
-  const perm = validateStorageWrite('ADD_COMPONENT', storageStatus);
-  if (!perm.allowed) {
-    throw new Error(perm.message);
-  }
-
   // Automatic unique component tag generation or duplicate validation
   let finalComponentNumber = componentData.componentNumber && componentData.componentNumber.trim()
     ? componentData.componentNumber.trim().toUpperCase()
@@ -4538,6 +4788,8 @@ export async function updateComponent(id, updates, actor) {
     categoryPath: updatedCatPath,
     locationPhotoUrl: updates.locationPhotoUrl !== undefined ? updates.locationPhotoUrl : current.locationPhotoUrl,
     locationPhotoRef: updates.locationPhotoRef !== undefined ? updates.locationPhotoRef : current.locationPhotoRef,
+    location_photo_url: updates.locationPhotoUrl !== undefined ? updates.locationPhotoUrl : current.location_photo_url,
+    location_photo_ref: updates.locationPhotoRef !== undefined ? updates.locationPhotoRef : current.location_photo_ref,
     description: updates.description !== undefined ? updates.description : current.description,
     trackingMode: updates.trackingMode !== undefined ? updates.trackingMode : current.trackingMode,
     totalQuantity: total,
@@ -4548,7 +4800,8 @@ export async function updateComponent(id, updates, actor) {
     lowStockThreshold: updates.lowStockThreshold !== undefined ? Number(updates.lowStockThreshold) : current.lowStockThreshold,
     defaultOverdueDays: updates.defaultOverdueDays !== undefined ? Number(updates.defaultOverdueDays) : current.defaultOverdueDays,
     location: updates.location !== undefined ? updates.location : (updates.locationDetails !== undefined ? updates.locationDetails : current.location),
-    locationDetails: updates.locationDetails !== undefined ? updates.locationDetails : (updates.location !== undefined ? updates.location : current.locationDetails),
+    locationDetails: updates.location !== undefined ? updates.location : (updates.locationDetails !== undefined ? updates.locationDetails : current.locationDetails),
+    location_details: updates.location !== undefined ? updates.location : (updates.locationDetails !== undefined ? updates.locationDetails : current.location_details),
     individualIds,
     updatedAt: new Date().toISOString(),
   };
@@ -4855,7 +5108,7 @@ export async function issueComponents({
 
   // Sync directly to local PostgreSQL issued_components database
   try {
-    const pgApiBase = typeof window !== 'undefined' ? '' : 'http://127.0.0.1:3001';
+    const pgApiBase = getApiBase();
     fetch(`${pgApiBase}/api/issued-components`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -5102,7 +5355,7 @@ export async function returnComponents(transactionId, returnedItems, actor) {
 
   // Sync return update directly to local PostgreSQL issued_components database
   try {
-    const pgApiBase = typeof window !== 'undefined' ? '' : 'http://127.0.0.1:3001';
+    const pgApiBase = getApiBase();
     fetch(`${pgApiBase}/api/return-components`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -5474,6 +5727,7 @@ export function toLocalDateKey(dateInput) {
 
 export function getAttendanceAnalytics(period = 'week') {
   const visits = memoryStore.visits || [];
+  const visitors = memoryStore.visitorAttendance || [];
   const dailyAttendance = memoryStore.dailyAttendance || {};
   const now = new Date();
 
@@ -5492,7 +5746,7 @@ export function getAttendanceAnalytics(period = 'week') {
       });
     }
 
-    // 1. Collect unique students from visit records
+    // 1. Collect unique students & faculty from visit records
     for (const v of visits) {
       const entryTime = v.entryTime || v.entry_time;
       if (!entryTime) continue;
@@ -5506,7 +5760,21 @@ export function getAttendanceAnalytics(period = 'week') {
       }
     }
 
-    // 2. Also incorporate dailyAttendance records if present
+    // 2. Include visitor attendance records
+    for (const vis of visitors) {
+      const entryTime = vis.entry_time || vis.entryTime;
+      if (!entryTime) continue;
+      const key = toLocalDateKey(entryTime);
+      if (!key) continue;
+      const mKey = key.slice(0, 7);
+      const bucket = monthBuckets.find((b) => b.monthKey === mKey);
+      if (bucket) {
+        const vid = String(vis.visitor_id || vis.id || '').trim().toUpperCase();
+        if (vid) bucket.students.add(vid);
+      }
+    }
+
+    // 3. Also incorporate dailyAttendance records if present
     for (const [dateStr, rolls] of Object.entries(dailyAttendance)) {
       if (!Array.isArray(rolls) || rolls.length === 0) continue;
       const mKey = dateStr.slice(0, 7);
@@ -5545,7 +5813,7 @@ export function getAttendanceAnalytics(period = 'week') {
     });
   }
 
-  // 1. Collect unique students per day from visit records
+  // 1. Collect unique students & faculty per day from visit records
   for (const v of visits) {
     const entryTime = v.entryTime || v.entry_time;
     if (!entryTime) continue;
@@ -5558,7 +5826,20 @@ export function getAttendanceAnalytics(period = 'week') {
     }
   }
 
-  // 2. Also incorporate dailyAttendance records if present
+  // 2. Include visitor attendance per day
+  for (const vis of visitors) {
+    const entryTime = vis.entry_time || vis.entryTime;
+    if (!entryTime) continue;
+    const key = toLocalDateKey(entryTime);
+    if (!key) continue;
+    const bucket = dayBuckets.find((b) => b.dateKey === key);
+    if (bucket) {
+      const vid = String(vis.visitor_id || vis.id || '').trim().toUpperCase();
+      if (vid) bucket.students.add(vid);
+    }
+  }
+
+  // 3. Also incorporate dailyAttendance records if present
   for (const [dateStr, rolls] of Object.entries(dailyAttendance)) {
     if (!Array.isArray(rolls) || rolls.length === 0) continue;
     const bucket = dayBuckets.find((b) => b.dateKey === dateStr);
@@ -5770,42 +6051,11 @@ export async function updateSettings(newSettings, actor) {
 }
 
 export async function pruneExpiredRecords(retentionDays = 30) {
-  const days = Number(retentionDays) || 30;
-  if (days <= 0) return { prunedCount: 0 };
-
-  const cutoffTime = Date.now() - days * 24 * 60 * 60 * 1000;
-  const initialLength = memoryStore.transactions.length;
-
-  const toKeep = [];
-  const toDeleteIds = [];
-
-  for (const t of memoryStore.transactions) {
-    if (t.status === 'returned' && t.returnedDate && new Date(t.returnedDate).getTime() < cutoffTime) {
-      toDeleteIds.push(t.id);
-    } else {
-      toKeep.push(t);
-    }
-  }
-
-  memoryStore.transactions = toKeep;
-  const prunedCount = toDeleteIds.length;
-
-  if (prunedCount > 0) {
-    persistLocalCache('transactions', memoryStore.transactions);
-    for (const id of toDeleteIds) {
-      await executeCloudMutation({ table: 'transactions', action: 'delete', id });
-    }
-
-    logAuditEvent({
-      actorName: 'Retention Worker',
-      actorRole: 'System',
-      action: 'Record Retention Cleanup',
-      details: `Pruned ${prunedCount} completed returned transactions older than ${days} days.`,
-    });
-    notifySubscribers('RECORDS_PRUNED', { prunedCount, retentionDays: days });
-  }
-
-  return { prunedCount };
+  // Permanent college server retention: attendance and historical records are never automatically deleted.
+  return {
+    prunedCount: 0,
+    message: 'Unlimited college server storage is active: historical attendance and transaction records are preserved permanently.',
+  };
 }
 
 // ==================== STORAGE PROTECTION & 4-YEAR RETENTION ENGINE ====================
@@ -6078,11 +6328,20 @@ export function getDashboardStats() {
   let lostStock = 0;
 
   for (const c of components) {
-    totalPhysicalStock += c.totalQuantity;
-    availableStock += c.availableQuantity;
-    issuedStock += c.issuedQuantity;
-    damagedStock += c.damagedQuantity || 0;
-    lostStock += c.lostQuantity || 0;
+    const totalQty = Number(c.totalQuantity) || 0;
+    const availQty = Number(c.availableQuantity) || 0;
+    const damagedQty = Number(c.damagedQuantity) || 0;
+    const lostQty = Number(c.lostQuantity) || 0;
+    const rawIssued = Number(c.issuedQuantity);
+    const issuedQty =
+      Number.isFinite(rawIssued) && rawIssued > 0
+        ? rawIssued
+        : Math.max(0, totalQty - availQty - damagedQty - lostQty);
+    totalPhysicalStock += totalQty;
+    availableStock += availQty;
+    issuedStock += issuedQty;
+    damagedStock += damagedQty;
+    lostStock += lostQty;
   }
 
   let overdueItemsCount = 0;
@@ -6118,9 +6377,18 @@ export function getDashboardStats() {
         count: 0,
       };
     }
-    categoryMap[c.category].totalStock += c.totalQuantity;
-    categoryMap[c.category].availableStock += c.availableQuantity;
-    categoryMap[c.category].issuedStock += c.issuedQuantity;
+    const totalQty = Number(c.totalQuantity) || 0;
+    const availQty = Number(c.availableQuantity) || 0;
+    const damagedQty = Number(c.damagedQuantity) || 0;
+    const lostQty = Number(c.lostQuantity) || 0;
+    const rawIssued = Number(c.issuedQuantity);
+    const issuedQty =
+      Number.isFinite(rawIssued) && rawIssued > 0
+        ? rawIssued
+        : Math.max(0, totalQty - availQty - damagedQty - lostQty);
+    categoryMap[c.category].totalStock += totalQty;
+    categoryMap[c.category].availableStock += availQty;
+    categoryMap[c.category].issuedStock += issuedQty;
     categoryMap[c.category].count += 1;
   }
 
@@ -6664,6 +6932,9 @@ export async function createProject(projectData, currentUser) {
   const expenditures = Array.isArray(projectData.expenditures) ? projectData.expenditures : [];
   const totalSpent = expenditures.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
   const remainingBudget = Math.max(0, approvedBudget - totalSpent);
+  const vis = projectData.visibility === 'faculty_admin' || projectData.isPublic === false ? 'faculty_admin' : 'all';
+  const projectDate = projectData.projectDate || new Date().toISOString().slice(0, 10);
+  const projectYear = Number(projectData.projectYear) || Number(String(projectDate).slice(0, 4)) || new Date().getFullYear();
 
   const newProject = {
     id: `PROJ-${String(Date.now()).slice(-6)}`,
@@ -6687,8 +6958,12 @@ export async function createProject(projectData, currentUser) {
     contributions: Array.isArray(projectData.contributions) ? projectData.contributions : [],
     prototypeAvailable: Boolean(projectData.prototypeAvailable),
     achievementIds: Array.isArray(projectData.achievementIds) ? projectData.achievementIds : [],
+    projectDate,
+    projectYear,
+    visibility: vis,
+    isPublic: vis === 'all',
     titleChangeRequest: null,
-    createdAt: new Date().toISOString(),
+    createdAt: projectData.createdAt || new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
 
@@ -6758,6 +7033,18 @@ export async function updateProject(id, updates, currentUser) {
   const approvedBudget = updates.approvedBudget !== undefined ? Number(updates.approvedBudget) : (current.approvedBudget !== undefined ? current.approvedBudget : (Number(updates.budget || current.budget) || 0));
   const totalSpent = expenditures.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
   const remainingBudget = Math.max(0, approvedBudget - totalSpent);
+  const nextVis =
+    updates.visibility === 'faculty_admin' || updates.isPublic === false
+      ? 'faculty_admin'
+      : updates.visibility === 'all' || updates.isPublic === true
+      ? 'all'
+      : current.visibility || (current.isPublic === false ? 'faculty_admin' : 'all');
+  const nextDate = updates.projectDate || current.projectDate || (current.createdAt ? current.createdAt.slice(0, 10) : new Date().toISOString().slice(0, 10));
+  const nextYear =
+    Number(updates.projectYear) ||
+    Number(String(nextDate).slice(0, 4)) ||
+    current.projectYear ||
+    new Date().getFullYear();
 
   const updatedProject = {
     ...current,
@@ -6767,6 +7054,10 @@ export async function updateProject(id, updates, currentUser) {
     expenditures,
     totalSpent,
     remainingBudget,
+    projectDate: nextDate,
+    projectYear: nextYear,
+    visibility: nextVis,
+    isPublic: nextVis === 'all',
     titleChangeRequest,
     updatedAt: new Date().toISOString(),
   };
@@ -7435,7 +7726,25 @@ export async function deleteComplaint(id, currentUser) {
   return removed;
 }
 
-// 9. RESEARCH PAPERS (Metadata only, DOI/URL, public/private toggle)
+// 9. RESEARCH PAPERS & PROJECTS VISIBILITY (Metadata only, DOI/URL, role-based visibility: 'all' | 'faculty_admin')
+export function canViewByRoleVisibility(record, currentUser) {
+  if (!record) return false;
+  const vis = (record.visibility || (record.isPublic === false ? 'faculty_admin' : 'all')).toLowerCase();
+  if (vis !== 'faculty_admin') return true;
+  if (!currentUser) return false;
+  const role = (currentUser.role || 'student').trim().toLowerCase();
+  if (['admin', 'substitute_admin', 'sir', 'faculty', 'mentor', 'teacher'].includes(role)) {
+    return true;
+  }
+  const actorId = (currentUser.rollNumber || currentUser.username || '').trim().toUpperCase();
+  const ownerId = (record.studentRoll || record.leaderRoll || '').trim().toUpperCase();
+  return Boolean(actorId && ownerId && actorId === ownerId);
+}
+
+export function canViewResearchPaper(paper, currentUser) {
+  return canViewByRoleVisibility(paper, currentUser);
+}
+
 export function getResearchPapers(filterPublicOnly = false) {
   const papers = memoryStore.researchPapers || [];
   if (filterPublicOnly) {
@@ -7446,11 +7755,14 @@ export function getResearchPapers(filterPublicOnly = false) {
 
 export async function createResearchPaper(paperData, currentUser) {
   if (!paperData.title) throw new Error('Paper title is required.');
+  const vis = paperData.visibility === 'faculty_admin' || paperData.isPublic === false ? 'faculty_admin' : 'all';
+  const actorId = (paperData.studentRoll || currentUser?.rollNumber || currentUser?.username || '').trim().toUpperCase();
   const newPaper = {
     id: `RES-${String(Date.now()).slice(-6)}`,
     title: paperData.title.trim(),
     authors: Array.isArray(paperData.authors) ? paperData.authors : [paperData.authors || currentUser?.name || 'Author'],
-    studentRoll: (paperData.studentRoll || currentUser?.rollNumber || '').trim().toUpperCase(),
+    studentRoll: actorId,
+    submittedBy: currentUser?.name || '',
     teamName: paperData.teamName || '',
     domain: paperData.domain || 'IoT & Embedded Systems',
     venue: paperData.venue || '',
@@ -7461,7 +7773,8 @@ export async function createResearchPaper(paperData, currentUser) {
     externalUrl: paperData.externalUrl || '',
     repositoryUrl: paperData.repositoryUrl || '',
     relatedProjectId: paperData.relatedProjectId || '',
-    isPublic: paperData.isPublic !== undefined ? Boolean(paperData.isPublic) : true,
+    visibility: vis,
+    isPublic: vis === 'all',
     isIeeeIndexed: Boolean(paperData.isIeeeIndexed || paperData.paperType === 'IEEE'),
     isScopusIndexed: Boolean(paperData.isScopusIndexed),
     createdAt: new Date().toISOString(),
@@ -7494,15 +7807,25 @@ export async function updateResearchPaper(id, updates, currentUser) {
     currentUser?.role === 'admin' ||
     currentUser?.role === 'sir' ||
     currentUser?.role === 'substitute_admin';
-  const isOwner = currentUser?.rollNumber && current.studentRoll === currentUser.rollNumber.toUpperCase();
+  const actorRoll = (currentUser?.rollNumber || currentUser?.username || '').trim().toUpperCase();
+  const isOwner = Boolean(actorRoll && current.studentRoll && current.studentRoll.trim().toUpperCase() === actorRoll);
 
   if (!isSirOrAdmin && !isOwner) {
     throw new Error('Permission Denied: You can only update your own research papers.');
   }
 
+  const nextVis =
+    updates.visibility === 'faculty_admin' || updates.isPublic === false
+      ? 'faculty_admin'
+      : updates.visibility === 'all' || updates.isPublic === true
+      ? 'all'
+      : current.visibility || (current.isPublic === false ? 'faculty_admin' : 'all');
+
   const updated = {
     ...current,
     ...updates,
+    visibility: nextVis,
+    isPublic: nextVis === 'all',
     isIeeeIndexed: updates.isIeeeIndexed !== undefined ? Boolean(updates.isIeeeIndexed) : (updates.paperType === 'IEEE' || current.isIeeeIndexed),
     isScopusIndexed: updates.isScopusIndexed !== undefined ? Boolean(updates.isScopusIndexed) : current.isScopusIndexed,
     updatedAt: new Date().toISOString(),
@@ -7523,7 +7846,8 @@ export async function deleteResearchPaper(id, currentUser) {
     currentUser?.role === 'admin' ||
     currentUser?.role === 'sir' ||
     currentUser?.role === 'substitute_admin';
-  const isOwner = currentUser?.rollNumber && current.studentRoll === currentUser.rollNumber.toUpperCase();
+  const actorRoll = (currentUser?.rollNumber || currentUser?.username || '').trim().toUpperCase();
+  const isOwner = Boolean(actorRoll && current.studentRoll && current.studentRoll.trim().toUpperCase() === actorRoll);
 
   if (!isSirOrAdmin && !isOwner) {
     throw new Error('Permission Denied: You can only delete your own research papers.');

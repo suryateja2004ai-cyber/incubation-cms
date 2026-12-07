@@ -260,8 +260,8 @@ def start_registration_session(req: StartSessionRequest):
 
     if not clean_roll or not clean_name:
         raise HTTPException(status_code=400, detail="Student Roll Number and Name are required.")
-    if len(clean_roll) != 10:
-        raise HTTPException(status_code=400, detail="Student Roll Number must be strictly 10 characters (e.g. 238W1A0477).")
+    if len(clean_roll) > 50:
+        raise HTTPException(status_code=400, detail="Student Roll Number must be 50 characters or fewer.")
 
     session_id = str(uuid.uuid4())
     session_data = {
@@ -535,8 +535,8 @@ def register_direct(req: DirectRegisterRequest):
     Useful for testing, backups, and scripted enrollments.
     """
     clean_roll = req.roll_number.strip().upper()
-    if len(clean_roll) != 10:
-        raise HTTPException(status_code=400, detail="Student Roll Number must be strictly 10 characters.")
+    if not clean_roll or len(clean_roll) > 50:
+        raise HTTPException(status_code=400, detail="Student Roll Number must be between 1 and 50 characters.")
 
     if len(req.embeddings) != TOTAL_REQUIRED_EMBEDDINGS:
         raise HTTPException(

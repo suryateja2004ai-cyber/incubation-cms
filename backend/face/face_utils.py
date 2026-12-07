@@ -12,11 +12,21 @@ import cv2
 from typing import Optional, Tuple, Dict, Any, List
 from datetime import datetime
 
-# Default database location pointing to existing face_detector project
-DEFAULT_DB_PATH = os.environ.get(
-    "FACE_DB_PATH",
-    r"C:\Users\Asus\face_detector\data\attendance.db"
-)
+from pathlib import Path
+
+# Database location: checks environment variable, project backend/data folder, or local dev path
+_project_face_db = Path(__file__).resolve().parent.parent / "data" / "attendance.db"
+_legacy_dev_db = Path(r"C:\Users\Asus\face_detector\data\attendance.db")
+
+if os.environ.get("FACE_DB_PATH"):
+    DEFAULT_DB_PATH = os.environ.get("FACE_DB_PATH")
+elif _project_face_db.exists():
+    DEFAULT_DB_PATH = str(_project_face_db)
+elif _legacy_dev_db.exists():
+    DEFAULT_DB_PATH = str(_legacy_dev_db)
+else:
+    DEFAULT_DB_PATH = str(_project_face_db)
+
 
 
 class FastHeadPoseEstimator:
@@ -218,8 +228,8 @@ class BiometricDatabaseManager:
         clean_roll = roll_number.strip().upper()
         clean_name = name.strip()
 
-        if len(clean_roll) != 10:
-            return False, "Student Roll Number must be strictly 10 characters."
+        if not clean_roll or len(clean_roll) > 50:
+            return False, "Student Roll Number must be between 1 and 50 characters."
 
         if len(embeddings) != 10:
             return False, f"Exact 10 embeddings required. Received {len(embeddings)}."
@@ -281,6 +291,33 @@ class BiometricDatabaseManager:
             cur.execute("DELETE FROM persons WHERE id = ?", (person_id,))
             conn.commit()
             return True, f"Biometric records for {name} ({clean_roll}) permanently deleted."
+        except Exception as e:
+            conn.rollback()
+            return False, str(e)
+        finally:
+            conn.close()
+
+    def rename_student_roll(self, old_roll: str, new_roll: str) -> Tuple[bool, str]:
+        """Updates a student's roll number in the SQLite biometric persons table."""
+        clean_old = old_roll.strip().upper()
+        clean_new = new_roll.strip().upper()
+        if not clean_old or not clean_new or len(clean_new) > 50:
+            return False, "Valid old and new roll numbers are required."
+        if clean_old == clean_new:
+            return True, "No roll number change needed."
+        conn = self._get_connection()
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT id FROM persons WHERE UPPER(roll_number) = ?", (clean_old,))
+            row = cur.fetchone()
+            if not row:
+                return True, f"No SQLite biometric record found for {clean_old}."
+            cur.execute("SELECT id FROM persons WHERE UPPER(roll_number) = ?", (clean_new,))
+            if cur.fetchone():
+                return False, f"Biometric record already exists for {clean_new}."
+            cur.execute("UPDATE persons SET roll_number = ? WHERE id = ?", (clean_new, row[0]))
+            conn.commit()
+            return True, f"Renamed SQLite biometric record from {clean_old} to {clean_new}."
         except Exception as e:
             conn.rollback()
             return False, str(e)

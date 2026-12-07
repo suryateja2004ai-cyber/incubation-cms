@@ -378,10 +378,10 @@ export default function Analytics({ onToast }) {
             <Calendar size={22} className="icon-primary" />
             <div>
               <h3 className="card-title" style={{ fontSize: '1.15rem', fontWeight: 800, margin: 0 }}>
-                Student Attendance History
+                Today&apos;s &amp; Historical Lab Attendance (Students, Faculty &amp; Visitors)
               </h3>
               <p className="text-xs text-muted" style={{ margin: '0.15rem 0 0' }}>
-                Detailed entry/exit attendance logs with duration, status, and genuine Excel (.xlsx) export
+                Unified entry/exit attendance logs for Students, Registered Faculty, and Visitors with genuine Excel (.xlsx) export
               </p>
             </div>
           </div>
@@ -470,7 +470,16 @@ export default function Analytics({ onToast }) {
             Total Visits: <strong style={{ color: 'var(--primary)' }}>{historyResult.totalVisits}</strong>
           </div>
           <div style={{ fontSize: '0.82rem', color: 'var(--neutral-700)' }}>
-            Unique Students: <strong style={{ color: '#16a34a' }}>{historyResult.totalUniqueStudents}</strong>
+            Students: <strong style={{ color: '#2563eb' }}>{historyResult.totalStudentsCount ?? historyResult.totalVisits}</strong>
+          </div>
+          <div style={{ fontSize: '0.82rem', color: 'var(--neutral-700)' }}>
+            Faculty: <strong style={{ color: '#047857' }}>{historyResult.totalFacultyCount ?? 0}</strong>
+          </div>
+          <div style={{ fontSize: '0.82rem', color: 'var(--neutral-700)' }}>
+            Visitors: <strong style={{ color: '#0d9488' }}>{historyResult.totalVisitorsCount ?? 0}</strong>
+          </div>
+          <div style={{ fontSize: '0.82rem', color: 'var(--neutral-700)' }}>
+            Unique Attendees: <strong style={{ color: '#16a34a' }}>{historyResult.totalUniqueStudents}</strong>
           </div>
           <div style={{ fontSize: '0.82rem', color: 'var(--neutral-700)' }}>
             Total Completed Lab Time: <strong style={{ color: '#0ea5e9' }}>{historyResult.totalHours} hrs</strong>
@@ -504,9 +513,10 @@ export default function Analytics({ onToast }) {
                 <thead>
                   <tr>
                     <th style={{ width: '60px' }}>#</th>
-                    <th>Student Name</th>
-                    <th>Roll Number</th>
-                    <th>Department</th>
+                    <th>Name</th>
+                    <th>Category</th>
+                    <th>Roll No / Emp ID / Visitor ID</th>
+                    <th>Department / Org</th>
                     <th>Date</th>
                     <th>Entry Time</th>
                     <th>Exit Time</th>
@@ -528,6 +538,28 @@ export default function Analytics({ onToast }) {
                             Flagged for Review
                           </span>
                         )}
+                      </td>
+                      <td>
+                        <span
+                          className="badge text-xs"
+                          style={{
+                            fontWeight: 700,
+                            background:
+                              row.attendeeType === 'Faculty'
+                                ? '#d1fae5'
+                                : row.attendeeType === 'Visitor'
+                                ? '#ccfbf1'
+                                : '#e0e7ff',
+                            color:
+                              row.attendeeType === 'Faculty'
+                                ? '#065f46'
+                                : row.attendeeType === 'Visitor'
+                                ? '#0f766e'
+                                : '#3730a3',
+                          }}
+                        >
+                          {row.attendeeType || 'Student'}
+                        </span>
                       </td>
                       <td className="font-mono text-xs">{row.rollNumber}</td>
                       <td>

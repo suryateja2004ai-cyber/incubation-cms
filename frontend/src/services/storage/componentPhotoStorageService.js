@@ -5,6 +5,7 @@
 
 import { supabase } from '../../lib/supabase.js';
 import storageService, { STORAGE_CATEGORIES } from './storageService.js';
+import { apiUrl } from '../../utils/apiConfig.js';
 
 const COMPONENT_STORAGE_BUCKET = 'component-locations';
 
@@ -13,24 +14,10 @@ const COMPONENT_STORAGE_BUCKET = 'component-locations';
  * Returns { isConfigured: boolean, provider: string|null, message: string }
  */
 export async function checkCloudStorageAvailability() {
-  // 1. Check Cloudflare Pages R2 proxy
-  try {
-    const res = await fetch('/api/upload', { method: 'OPTIONS' }).catch(() => null);
-    if (res && res.ok) {
-      return {
-        isConfigured: true,
-        provider: 'cloudflare_r2',
-        message: 'Cloudflare R2 storage upload endpoint is available.',
-      };
-    }
-  } catch (e) {
-    // Cloudflare Pages endpoint not available
-  }
-
   return {
     isConfigured: true,
-    provider: 'department_file_server',
-    message: 'Department File Server & Local Storage Active.',
+    provider: 'local_storage',
+    message: 'Local Intranet File Storage Active (/storage/).',
   };
 }
 
@@ -85,7 +72,6 @@ export async function compressLocationPhoto(file, maxDimension = 1200, maxSizeBy
               });
               resolve({
                 file: compressedFile,
-                previewUrl: URL.createObjectURL(blob),
                 sizeBytes: blob.size,
                 dimensions: { width, height },
               });
@@ -108,58 +94,57 @@ export async function compressLocationPhoto(file, maxDimension = 1200, maxSizeBy
 }
 
 /**
- * Uploads a validated compressed location photo to Cloudflare R2 (or Supabase fallback).
- * Strictly throws if cloud storage is unconfigured.
+ * Uploads a validated compressed location photo to FastAPI local storage (/storage/locations/...).
+ * Returns persistent relative storage path so photos survive page reloads and browser restarts.
  */
 export async function uploadLocationPhotoToCloud(file, componentId, currentUser) {
-  const status = await checkCloudStorageAvailability();
-  if (!status.isConfigured) {
-    throw new Error(
-      `Cannot upload photo: ${status.message}`
-    );
-  }
+  if (!file) throw new Error('No file provided for upload.');
 
   const safeCompId = String(componentId || 'comp').replace(/[^a-zA-Z0-9_-]/g, '');
+  const formData = new FormData();
+  formData.append('file', file);
+  formData.append('image', file);
+  formData.append('component_image', file);
+  formData.append('category', 'locations');
+  formData.append('entityId', safeCompId);
 
-  // 1. Primary: Cloudflare R2 via storageService
-  if (status.provider === 'cloudflare_r2') {
-    const res = await storageService.uploadImage(file, {
-      category: STORAGE_CATEGORIES.LOCATIONS,
-      entityId: safeCompId,
-      currentUser,
+  let res = null;
+  try {
+    res = await fetch('/api/upload/component-image', {
+      method: 'POST',
+      body: formData,
     });
-
-    return {
-      success: true,
-      url: res.url,
-      ref: res.ref,
-      key: res.key,
-      provider: 'cloudflare_r2',
-    };
+    if (!res.ok) {
+      res = await fetch('/api/upload', {
+        method: 'POST',
+        body: formData,
+      });
+    }
+  } catch (_) {
+    res = await fetch('/api/upload', {
+      method: 'POST',
+      body: formData,
+    });
   }
 
-  // 2. Secondary: Supabase Storage fallback
-  const fileName = `${safeCompId}_${Date.now()}.webp`;
-  const { data, error } = await supabase.storage
-    .from(COMPONENT_STORAGE_BUCKET)
-    .upload(`locations/${fileName}`, file, {
-      contentType: 'image/webp',
-      upsert: true,
-    });
-
-  if (error) {
-    throw new Error(`Supabase Storage upload failed: ${error.message}`);
+  if (!res || !res.ok) {
+    const errData = await res?.json().catch(() => null);
+    throw new Error(errData?.detail || errData?.error || `Upload failed with HTTP ${res?.status || 500}`);
   }
 
-  const { data: publicUrlData } = supabase.storage
-    .from(COMPONENT_STORAGE_BUCKET)
-    .getPublicUrl(`locations/${fileName}`);
+  const data = await res.json();
+  const persistentUrl = data.url || data.storage_url || data.file_url || (data.key ? `/storage/${data.key}` : '');
+
+  if (!persistentUrl || persistentUrl.startsWith('blob:') || persistentUrl.startsWith('data:')) {
+    throw new Error('Upload server did not return a valid persistent storage URL.');
+  }
 
   return {
     success: true,
-    url: publicUrlData?.publicUrl,
-    ref: `supabase:${COMPONENT_STORAGE_BUCKET}/locations/${fileName}`,
-    provider: 'supabase',
+    url: persistentUrl,
+    ref: persistentUrl,
+    key: data.key,
+    provider: 'local_storage',
   };
 }
 
@@ -167,22 +152,42 @@ export async function uploadLocationPhotoToCloud(file, componentId, currentUser)
  * Resolves a stored photo reference or URL for display
  */
 export function getLocationPhotoUrl(photoRefOrUrl, currentUser) {
-  return storageService.getImageUrl(photoRefOrUrl, { currentUser });
+  if (!photoRefOrUrl || typeof photoRefOrUrl !== 'string') return '';
+  const trimmed = photoRefOrUrl.trim();
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) return trimmed;
+  if (
+    trimmed.startsWith('/storage/') ||
+    trimmed.startsWith('/api/files/') ||
+    trimmed.startsWith('/local_storage/') ||
+    trimmed.startsWith('/storage_data/')
+  ) {
+    return apiUrl(trimmed);
+  }
+  if (trimmed.startsWith('r2:')) {
+    return apiUrl(`/storage/${trimmed.replace(/^r2:/, '')}`);
+  }
+  if (trimmed.startsWith('supabase:')) {
+    return apiUrl(`/storage/${trimmed.replace(/^supabase:[^/]+\//, '')}`);
+  }
+  if (!trimmed.startsWith('/') && !trimmed.startsWith('blob:') && !trimmed.startsWith('data:')) {
+    return apiUrl(`/storage/${trimmed}`);
+  }
+  return trimmed;
 }
 
 /**
- * Deletes a stored location photo from Cloudflare R2
+ * Deletes a stored location photo
  */
 export async function deleteLocationPhotoFromCloud(photoRefOrUrl, currentUser) {
   if (!photoRefOrUrl) return { success: true };
+  const cleanKey = String(photoRefOrUrl)
+    .replace(/^\/storage\//, '')
+    .replace(/^r2:/, '')
+    .replace(/^supabase:[^/]+\//, '')
+    .trim();
 
-  // If Supabase Storage ref
-  if (photoRefOrUrl.startsWith('supabase:')) {
-    const path = photoRefOrUrl.replace(`supabase:${COMPONENT_STORAGE_BUCKET}/`, '');
-    await supabase?.storage?.from(COMPONENT_STORAGE_BUCKET)?.remove([path]);
-    return { success: true, provider: 'supabase' };
-  }
-
-  // Cloudflare R2 deletion via storageService
-  return storageService.deleteImage(photoRefOrUrl, { currentUser });
+  try {
+    await fetch(`/api/upload?key=${encodeURIComponent(cleanKey)}`, { method: 'DELETE' });
+  } catch (_) {}
+  return { success: true, provider: 'local_storage' };
 }

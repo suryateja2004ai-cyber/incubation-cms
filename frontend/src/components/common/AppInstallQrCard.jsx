@@ -10,7 +10,7 @@ import { QrCode, Copy, Check, ExternalLink, Smartphone, Info, X } from 'lucide-r
 import { generateQrSvg } from '../../utils/qrCodeGenerator';
 
 // Default production URL guaranteed with QR entry parameter
-export const DEFAULT_APP_URL = 'https://incubation-cms.pages.dev/?entry=qr';
+export const DEFAULT_APP_URL = typeof window !== 'undefined' ? `${window.location.origin}/?entry=qr` : '/?entry=qr';
 
 export function getAppInstallationUrl() {
   let envUrl = null;
@@ -24,8 +24,8 @@ export function getAppInstallationUrl() {
   if (!envUrl && typeof process !== 'undefined' && process?.env) {
     envUrl = process.env.VITE_APP_URL || process.env.VITE_PRODUCTION_URL;
   }
-  let baseUrl = 'https://incubation-cms.pages.dev';
-  if (envUrl && typeof envUrl === 'string' && envUrl.startsWith('https://')) {
+  let baseUrl = typeof window !== 'undefined' ? window.location.origin : '';
+  if (envUrl && typeof envUrl === 'string' && envUrl.length > 0) {
     baseUrl = envUrl.trim();
   }
   baseUrl = baseUrl.replace(/\/+$/, '');

@@ -5,6 +5,7 @@
 
 import { getAllUsers } from '../../db/database.js';
 import { faceApiService } from './faceApiService.js';
+import { apiUrl } from '../../utils/apiConfig.js';
 
 export const BIOMETRIC_MODES = {
   REAL_HARDWARE: 'REAL_HARDWARE',
@@ -140,7 +141,7 @@ class BiometricService {
     }
     const cleanKey = keyOrRef.replace(/^r2:/, '');
     const tokenParam = sessionToken ? `?token=${encodeURIComponent(sessionToken)}` : '';
-    return `/api/image/${encodeURIComponent(cleanKey)}${tokenParam}`;
+    return apiUrl(`/api/image/${encodeURIComponent(cleanKey)}${tokenParam}`);
   }
 
   // ==================== MANUAL IDENTIFICATION ====================

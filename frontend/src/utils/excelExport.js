@@ -247,9 +247,10 @@ export function downloadAttendanceExcel(attendanceData, baseFileName = 'Incubati
   // 2. Exact Requested Columns
   rows.push([
     'Serial Number',
-    'Student Name',
-    'Roll Number',
-    'Department',
+    'Category',
+    'Name',
+    'Roll No / Emp ID / Visitor ID',
+    'Department / Organization',
     'Attendance Date',
     'Entry Time',
     'Exit Time',
@@ -262,6 +263,7 @@ export function downloadAttendanceExcel(attendanceData, baseFileName = 'Incubati
   records.forEach((r, idx) => {
     rows.push([
       r.serialNumber || (idx + 1),
+      r.attendeeType || 'Student',
       r.studentName || r.StudentName || '',
       r.rollNumber || r.RollNumber || '',
       r.department || r.Department || 'ECE',

@@ -3,6 +3,7 @@
 // Handles secure upload, retrieval, deletion, client-side validation, and offline resilience
 
 import { supabase } from '../../lib/supabase.js';
+import { apiUrl } from '../../utils/apiConfig.js';
 
 export const STORAGE_CATEGORIES = {
   LOCATIONS: 'locations',
@@ -106,14 +107,15 @@ class StorageService {
 
         if (response.ok) {
           const data = await response.json();
+          const persistentUrl = data.url || data.storage_url || (data.key ? `/storage/${data.key}` : '');
           return {
             success: true,
             key: data.key,
-            ref: data.ref || `r2:${data.key}`,
-            url: data.url,
-            sizeBytes: data.sizeBytes,
-            mimeType: data.mimeType,
-            provider: 'cloudflare_r2',
+            ref: persistentUrl,
+            url: persistentUrl,
+            sizeBytes: data.size_bytes || data.sizeBytes,
+            mimeType: data.mimeType || 'image/webp',
+            provider: 'local_storage',
           };
         } else {
           const errData = await response.json().catch(() => null);
@@ -127,23 +129,21 @@ class StorageService {
       console.warn('Cloudflare R2 endpoint unavailable, falling back to local object reference:', err.message);
     }
 
-    // Local/Offline Fallback: Generate local URL and collision-free reference
+    // Local Intranet Fallback: Generate relative persistent storage URL
     const safeCat = String(category).replace(/[^a-zA-Z0-9_-]/g, '') || 'general';
     const safeEnt = String(entityId).replace(/[^a-zA-Z0-9_-]/g, '') || 'asset';
-    const localKey = `${safeCat}/${safeEnt}_${Date.now()}_local.webp`;
-    const localUrl = (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function')
-      ? URL.createObjectURL(fileOrBlob)
-      : `/api/image/${encodeURIComponent(localKey)}`;
+    const localKey = `${safeCat}/${safeEnt}_${Date.now()}_local.jpg`;
+    const localUrl = `/storage/${localKey}`;
 
     return {
       success: true,
       key: localKey,
-      ref: `r2:${localKey}`,
+      ref: localUrl,
       url: localUrl,
       sizeBytes: fileOrBlob.size || 0,
-      mimeType: fileOrBlob.type || 'image/webp',
+      mimeType: fileOrBlob.type || 'image/jpeg',
       isOffline: true,
-      provider: 'local_fallback',
+      provider: 'local_storage',
     };
   }
 
@@ -157,27 +157,32 @@ class StorageService {
     const trimmed = keyOrRef.trim();
     if (!trimmed) return null;
 
-    // If already absolute URL, data URL, or blob URL, return directly
+    // Direct HTTP(S) or data URLs
     if (
       trimmed.startsWith('http://') ||
       trimmed.startsWith('https://') ||
-      trimmed.startsWith('data:') ||
-      trimmed.startsWith('blob:')
+      trimmed.startsWith('data:')
     ) {
       return trimmed;
     }
 
-    // Strip 'r2:' prefix if present
-    const cleanKey = trimmed.replace(/^r2:/, '');
-
-    // Append auth token if provided
-    let tokenParam = '';
-    const activeToken = token || currentUser?.token;
-    if (activeToken) {
-      tokenParam = `?token=${encodeURIComponent(activeToken)}`;
+    // Direct persistent storage endpoints
+    if (
+      trimmed.startsWith('/storage/') ||
+      trimmed.startsWith('/api/files/') ||
+      trimmed.startsWith('/local_storage/') ||
+      trimmed.startsWith('/storage_data/')
+    ) {
+      return apiUrl(trimmed);
     }
 
-    return `/api/image/${encodeURIComponent(cleanKey)}${tokenParam}`;
+    // Strip legacy prefixes
+    const cleanKey = trimmed
+      .replace(/^r2:/, '')
+      .replace(/^supabase:[^/]+\//, '')
+      .replace(/^\/api\/image\//, '');
+
+    return apiUrl(`/storage/${cleanKey}`);
   }
 
   /**

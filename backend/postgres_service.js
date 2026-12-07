@@ -96,8 +96,8 @@ export function signupAuth({ roll_number, password, student_name, department, ph
   }
   const cleanRoll = String(roll_number).trim().toUpperCase();
   const assignedRole = role || 'student';
-  if (assignedRole === 'student' && cleanRoll.length !== 10) {
-    return { success: false, error: 'Student roll number must be strictly 10 characters (e.g. 238W1A0477).' };
+  if (assignedRole === 'student' && (!cleanRoll || cleanRoll.length > 50)) {
+    return { success: false, error: 'Student roll number must be between 1 and 50 characters.' };
   }
   const startYear = academic_year_at_start ? Number(academic_year_at_start) : 1;
   const startDate = incubation_start_date || new Date().toISOString().slice(0, 10);

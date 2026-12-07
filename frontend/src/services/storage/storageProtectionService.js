@@ -75,13 +75,19 @@ export function calculateRetentionEndDate(startDateStr, academicYearAtStart) {
 export function categorizeStudentRetention(student, activeTransactions = [], insideRolls = []) {
   if (!student) return { status: 'UNKNOWN', canPrune: false };
 
-  // 1. Admins are exempt
-  if (student.role === 'admin' || student.role === 'substitute_admin' || student.rollNumber === 'ADMIN' || student.rollNumber === 'SUBADMIN') {
+  // 1. Admins, Faculty & Staff are exempt from student 4-year retention pruning
+  const role = String(student.role || '').trim().toLowerCase();
+  const roll = String(student.rollNumber || '').trim().toUpperCase();
+  if (
+    ['admin', 'substitute_admin', 'sir', 'staff', 'faculty', 'mentor', 'teacher'].includes(role) ||
+    roll === 'ADMIN' ||
+    roll === 'SUBADMIN'
+  ) {
     return {
       status: 'EXEMPT',
       canPrune: false,
-      label: 'Exempt (Staff Account)',
-      reason: 'Staff accounts are permanently preserved.',
+      label: 'Exempt (Staff / Faculty Account)',
+      reason: 'Staff and faculty accounts are permanently preserved.',
     };
   }
 
@@ -197,22 +203,8 @@ export function getStorageTier(usedBytes, quotaBytes = STORAGE_THRESHOLDS.DEFAUL
 }
 
 /**
- * Determines whether an operation is permitted under the current storage status.
- * Non-essential writes (adding components, registering students) are paused in Protection Mode.
- * Essential operations (lab exits, returns, logins, exports) are NEVER blocked.
+ * Unlimited local college server storage: writes are never paused/blocked by quota limits.
  */
 export function validateStorageWrite(operationType, storageStatus) {
-  if (!storageStatus?.isProtectionActive) {
-    return { allowed: true };
-  }
-
-  const restrictedOperations = ['ADD_COMPONENT', 'REGISTER_STUDENT'];
-  if (restrictedOperations.includes(operationType)) {
-    return {
-      allowed: false,
-      message: `Storage Protection Mode is ACTIVE (Storage is at ${storageStatus.percentage}%). Adding new components and student registrations are temporarily paused to protect system integrity. Component returns, lab exits, logins, and backups remain fully functional.`,
-    };
-  }
-
   return { allowed: true };
 }

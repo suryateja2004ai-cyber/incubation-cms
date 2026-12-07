@@ -23,6 +23,9 @@ import {
   Tag,
   Sparkles,
   Trash2,
+  Globe,
+  Lock,
+  Calendar,
 } from 'lucide-react';
 
 function GithubIcon({ size = 16 }) {
@@ -49,10 +52,19 @@ import {
   updateProject,
   deleteProject,
   approveProjectTitleChange,
+  canViewByRoleVisibility,
   getDomains,
   getEceResearchStats,
   subscribeToDb,
 } from '../../db/database';
+import { formatDisplayDate } from '../../utils/dateFormatter';
+import {
+  extractRecordYear,
+  matchesYearFilter,
+  groupRecordsByYear,
+} from '../../utils/yearFilter';
+import YearFilterBar, { YearSectionHeader } from '../../components/common/YearFilterBar';
+import VisibilityScopeSelector from '../../components/common/VisibilityScopeSelector';
 
 export default function Projects({ currentUser, onToast }) {
   const [projects, setProjects] = useState([]);
@@ -60,6 +72,8 @@ export default function Projects({ currentUser, onToast }) {
   const [stats, setStats] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedDomain, setSelectedDomain] = useState('all');
+  const [yearFilterMode, setYearFilterMode] = useState('all'); // 'all' | 'past3' | 'year'
+  const [selectedYear, setSelectedYear] = useState('');
 
   // Modals
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
@@ -72,10 +86,12 @@ export default function Projects({ currentUser, onToast }) {
   const [editBudget, setEditBudget] = useState(0);
   const [editPrototype, setEditPrototype] = useState(false);
   const [editStatus, setEditStatus] = useState('active');
+  const [editProjectDate, setEditProjectDate] = useState(new Date().toISOString().slice(0, 10));
+  const [editVisibility, setEditVisibility] = useState('all');
 
   // New project form state
   const [newTitle, setNewTitle] = useState('');
-  const [newLeaderRoll, setNewLeaderRoll] = useState(currentUser?.rollNumber || '');
+  const [newLeaderRoll, setNewLeaderRoll] = useState(currentUser?.rollNumber || currentUser?.username || '');
   const [newDomain, setNewDomain] = useState('');
   const [newObjectives, setNewObjectives] = useState('');
   const [newGithub, setNewGithub] = useState('');
@@ -83,22 +99,90 @@ export default function Projects({ currentUser, onToast }) {
   const [newBudget, setNewBudget] = useState(10000);
   const [newPrototype, setNewPrototype] = useState(false);
   const [newMembersText, setNewMembersText] = useState('');
+  const [newProjectDate, setNewProjectDate] = useState(new Date().toISOString().slice(0, 10));
+  const [newVisibility, setNewVisibility] = useState('all');
 
+  const normalizedRole = (currentUser?.role || 'student').trim().toLowerCase();
   const isSirOrAdmin =
-    currentUser?.role === 'admin' ||
-    currentUser?.role === 'sir' ||
-    currentUser?.role === 'substitute_admin';
+    normalizedRole === 'admin' ||
+    normalizedRole === 'sir' ||
+    normalizedRole === 'substitute_admin';
+  const canChooseRestrictedVisibility = [
+    'faculty',
+    'mentor',
+    'teacher',
+    'admin',
+    'substitute_admin',
+    'sir',
+  ].includes(normalizedRole);
 
   useEffect(() => {
     loadData();
     const unsubscribe = subscribeToDb(() => loadData());
     return () => unsubscribe();
-  }, []);
+  }, [currentUser]);
 
-  function loadData() {
-    setProjects(getProjects());
+  async function loadData() {
+    const localProjects = getProjects();
+    setProjects(localProjects);
     setDomains(getDomains());
     setStats(getEceResearchStats());
+
+    try {
+      const token = typeof localStorage !== 'undefined' ? localStorage.getItem('vrsec_auth_token') : null;
+      const roleQuery = encodeURIComponent(currentUser?.role || 'student');
+      const res = await fetch(`/api/projects?viewer_role=${roleQuery}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (Array.isArray(json?.data) && json.data.length > 0) {
+          const pgProjects = json.data.map((p) => {
+            const vis = p.visibility || (p.is_public === false ? 'faculty_admin' : 'all');
+            return {
+              id: p.id,
+              title: p.title,
+              objectives: p.objectives || p.description || '',
+              domain: p.domain || 'IoT & Embedded Systems',
+              leaderRoll: p.leader_roll || p.student_roll || '',
+              studentRoll: p.student_roll || p.leader_roll || '',
+              members: Array.isArray(p.team_members) ? p.team_members : [],
+              status: p.status || 'active',
+              githubLink: p.github_link || '',
+              linkedinLink: p.linkedin_link || '',
+              budget: Number(p.budget) || 0,
+              prototypeAvailable: Boolean(p.prototype_available),
+              projectDate: p.project_date || p.created_at || new Date().toISOString(),
+              projectYear: p.project_year || undefined,
+              visibility: vis,
+              isPublic: vis === 'all',
+              createdAt: p.created_at || p.project_date || new Date().toISOString(),
+            };
+          });
+
+          const combined = [...localProjects];
+          pgProjects.forEach((pgP) => {
+            const existingIdx = combined.findIndex(
+              (cp) => cp.id === pgP.id || cp.title.toLowerCase() === pgP.title.toLowerCase()
+            );
+            if (existingIdx === -1) {
+              combined.push(pgP);
+            } else {
+              combined[existingIdx] = {
+                ...combined[existingIdx],
+                projectDate: pgP.projectDate || combined[existingIdx].projectDate,
+                projectYear: pgP.projectYear || combined[existingIdx].projectYear,
+                visibility: pgP.visibility || combined[existingIdx].visibility,
+                isPublic: (pgP.visibility || combined[existingIdx].visibility) === 'all',
+              };
+            }
+          });
+          setProjects(combined);
+        }
+      }
+    } catch {
+      // offline fallback
+    }
   }
 
   function handleOpenProject(p) {
@@ -111,6 +195,21 @@ export default function Projects({ currentUser, onToast }) {
     setEditBudget(p.budget || 0);
     setEditPrototype(Boolean(p.prototypeAvailable));
     setEditStatus(p.status || 'active');
+    const rawDate = p.projectDate || p.createdAt || new Date().toISOString();
+    setEditProjectDate(String(rawDate).slice(0, 10));
+    setEditVisibility(p.visibility === 'faculty_admin' || p.isPublic === false ? 'faculty_admin' : 'all');
+  }
+
+  async function syncProjectToBackend(payload) {
+    try {
+      await fetch('/api/projects', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+    } catch (pgErr) {
+      console.warn('[PostgreSQL projects sync]:', pgErr.message);
+    }
   }
 
   async function handleSaveProjectUpdates(e) {
@@ -118,6 +217,10 @@ export default function Projects({ currentUser, onToast }) {
     if (!activeProjectModal) return;
 
     try {
+      const chosenVisibility = canChooseRestrictedVisibility ? editVisibility : (activeProjectModal.visibility || 'all');
+      const resolvedDate = editProjectDate || new Date().toISOString().slice(0, 10);
+      const resolvedYear = Number(String(resolvedDate).slice(0, 4)) || new Date().getFullYear();
+
       const updates = {
         title: editTitle,
         objectives: editObjectives,
@@ -127,16 +230,38 @@ export default function Projects({ currentUser, onToast }) {
         budget: Number(editBudget) || 0,
         prototypeAvailable: editPrototype,
         status: editStatus,
+        projectDate: resolvedDate,
+        projectYear: resolvedYear,
+        visibility: chosenVisibility,
+        isPublic: chosenVisibility === 'all',
       };
 
       const res = await updateProject(activeProjectModal.id, updates, currentUser);
+      await syncProjectToBackend({
+        id: res.project.id,
+        title: res.project.title,
+        objectives: editObjectives,
+        domain: editDomain,
+        leader_roll: res.project.leaderRoll,
+        student_roll: res.project.leaderRoll,
+        team_members: res.project.members,
+        status: editStatus,
+        github_link: editGithub,
+        linkedin_link: editLinkedin,
+        budget: Number(editBudget) || 0,
+        prototype_available: editPrototype,
+        project_date: resolvedDate,
+        project_year: resolvedYear,
+        visibility: chosenVisibility,
+      });
+
       if (res.titleLocked) {
         onToast(res.message);
       } else {
         onToast(`Project "${res.project.title}" updated successfully.`);
       }
       setActiveProjectModal(null);
-      loadData();
+      await loadData();
     } catch (err) {
       onToast(`Update failed: ${err.message}`);
     }
@@ -168,11 +293,14 @@ export default function Projects({ currentUser, onToast }) {
 
     try {
       await deleteProject(project.id, currentUser);
+      try {
+        await fetch(`/api/projects/${encodeURIComponent(project.id)}`, { method: 'DELETE' });
+      } catch (_) {}
       if (onToast) onToast(`Project "${project.title}" deleted permanently.`);
       if (activeProjectModal && activeProjectModal.id === project.id) {
         setActiveProjectModal(null);
       }
-      loadData();
+      await loadData();
     } catch (err) {
       if (onToast) onToast(`Delete failed: ${err.message}`);
     }
@@ -188,19 +316,47 @@ export default function Projects({ currentUser, onToast }) {
           })
         : [{ rollNumber: newLeaderRoll.trim().toUpperCase(), name: currentUser?.name || newLeaderRoll, role: 'Team Lead' }];
 
+      const chosenDomain = newDomain || (typeof domains[0] === 'string' ? domains[0] : domains[0]?.name) || 'IoT & Embedded Systems';
+      const chosenVisibility = canChooseRestrictedVisibility ? newVisibility : 'all';
+      const resolvedDate = newProjectDate || new Date().toISOString().slice(0, 10);
+      const resolvedYear = Number(String(resolvedDate).slice(0, 4)) || new Date().getFullYear();
+
       const payload = {
         title: newTitle,
         leaderRoll: newLeaderRoll,
-        domain: newDomain || domains[0] || 'IoT & Embedded Systems',
+        domain: chosenDomain,
         objectives: newObjectives,
         githubLink: newGithub,
         linkedinLink: newLinkedin,
         budget: Number(newBudget) || 0,
         prototypeAvailable: newPrototype,
+        projectDate: resolvedDate,
+        projectYear: resolvedYear,
+        visibility: chosenVisibility,
+        isPublic: chosenVisibility === 'all',
         members,
       };
 
       const created = await createProject(payload, currentUser);
+      await syncProjectToBackend({
+        id: created.id,
+        title: created.title,
+        objectives: newObjectives,
+        domain: chosenDomain,
+        leader_roll: created.leaderRoll,
+        student_roll: created.leaderRoll,
+        student_name: currentUser?.name || '',
+        team_members: members,
+        status: 'active',
+        github_link: newGithub,
+        linkedin_link: newLinkedin,
+        budget: Number(newBudget) || 0,
+        prototype_available: newPrototype,
+        project_date: resolvedDate,
+        project_year: resolvedYear,
+        visibility: chosenVisibility,
+      });
+
       onToast(`Project "${created.title}" created successfully!`);
       setIsCreateModalOpen(false);
       setNewTitle('');
@@ -208,18 +364,22 @@ export default function Projects({ currentUser, onToast }) {
       setNewGithub('');
       setNewLinkedin('');
       setNewMembersText('');
-      loadData();
+      setNewProjectDate(new Date().toISOString().slice(0, 10));
+      setNewVisibility('all');
+      await loadData();
     } catch (err) {
       onToast(`Creation error: ${err.message}`);
     }
   }
 
-  const filteredProjects = projects.filter((p) => {
+  const visibleProjects = projects.filter((p) => canViewByRoleVisibility(p, currentUser));
+
+  const domainSearchProjects = visibleProjects.filter((p) => {
     if (selectedDomain !== 'all' && p.domain !== selectedDomain) return false;
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
       const matchTitle = p.title.toLowerCase().includes(q);
-      const matchLead = p.leaderRoll.toLowerCase().includes(q);
+      const matchLead = (p.leaderRoll || '').toLowerCase().includes(q);
       const matchDomain = (p.domain || '').toLowerCase().includes(q);
       const matchMembers = (p.members || []).some(
         (m) => (m.name || '').toLowerCase().includes(q) || (m.rollNumber || '').toLowerCase().includes(q)
@@ -228,6 +388,11 @@ export default function Projects({ currentUser, onToast }) {
     }
     return true;
   });
+
+  const filteredProjects = domainSearchProjects.filter((p) =>
+    matchesYearFilter(p, { mode: yearFilterMode, targetYear: selectedYear })
+  );
+  const groupedProjectSections = groupRecordsByYear(filteredProjects);
 
   return (
     <div className="page-container" style={{ padding: '1.5rem', maxWidth: '1280px', margin: '0 auto' }}>
@@ -336,7 +501,7 @@ export default function Projects({ currentUser, onToast }) {
               value={selectedDomain}
               onChange={(e) => setSelectedDomain(e.target.value)}
             >
-              <option value="all">All Domains ({projects.length})</option>
+              <option value="all">All Domains ({visibleProjects.length})</option>
               {domains.map((d, idx) => {
                 const name = typeof d === 'string' ? d : d.name;
                 return (
@@ -348,20 +513,50 @@ export default function Projects({ currentUser, onToast }) {
             </select>
           </div>
         </div>
+
+        <YearFilterBar
+          records={domainSearchProjects}
+          yearFilterMode={yearFilterMode}
+          selectedYear={selectedYear}
+          itemLabel="projects"
+          onSelectAll={() => {
+            setYearFilterMode('all');
+            setSelectedYear('');
+          }}
+          onSelectPast3={() => {
+            setYearFilterMode('past3');
+            setSelectedYear('');
+          }}
+          onSelectYear={(yr) => {
+            setYearFilterMode('year');
+            setSelectedYear(yr);
+          }}
+        />
       </div>
 
-      {/* PROJECTS GRID */}
-      {filteredProjects.length === 0 ? (
+      {/* PROJECTS GRID (YEAR-WISE) */}
+      {groupedProjectSections.length === 0 ? (
         <div className="card" style={{ textAlign: 'center', padding: '3rem 1.5rem' }}>
           <FolderGit2 size={40} style={{ opacity: 0.3, margin: '0 auto 1rem' }} />
           <h4 style={{ fontSize: '1.1rem', fontWeight: 700 }}>No projects found</h4>
           <p className="text-muted text-sm">
-            Try adjusting your search filters or click "New Project" to register an incubation project.
+            {yearFilterMode !== 'all'
+              ? 'No projects match the selected year filter. Click "All" or choose another year.'
+              : 'Try adjusting your search filters or click "New Project" to register an incubation project.'}
           </p>
         </div>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(360px, 1fr))', gap: '1.25rem' }}>
-          {filteredProjects.map((p) => (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.75rem' }}>
+          {groupedProjectSections.map(({ year, items }) => (
+            <section key={year}>
+              <YearSectionHeader
+                year={year}
+                count={items.length}
+                singularLabel="Project"
+                pluralLabel="Projects"
+              />
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(360px, 1fr))', gap: '1.25rem' }}>
+                {items.map((p) => (
             <div
               key={p.id}
               className="card"
@@ -409,6 +604,50 @@ export default function Projects({ currentUser, onToast }) {
                     }`}
                   >
                     {p.status}
+                  </span>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap', marginBottom: '0.55rem' }}>
+                  {(p.visibility === 'faculty_admin' || p.isPublic === false) ? (
+                    <span
+                      className="badge"
+                      style={{
+                        fontSize: '0.68rem',
+                        background: '#fef3c7',
+                        color: '#92400e',
+                        border: '1px solid #fde68a',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '3px',
+                        fontWeight: 700,
+                      }}
+                    >
+                      <Lock size={10} /> Admin, Sub-Admin &amp; Faculty Only
+                    </span>
+                  ) : (
+                    <span
+                      className="badge badge-success"
+                      style={{
+                        fontSize: '0.68rem',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '3px',
+                      }}
+                    >
+                      <Globe size={10} /> Visible to All Logins
+                    </span>
+                  )}
+                  <span
+                    style={{
+                      fontSize: '0.7rem',
+                      color: 'var(--neutral-500)',
+                      fontWeight: 600,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '3px',
+                    }}
+                  >
+                    <Calendar size={11} /> {extractRecordYear(p)} ({formatDisplayDate(p.projectDate || p.createdAt)})
                   </span>
                 </div>
 
@@ -557,6 +796,9 @@ export default function Projects({ currentUser, onToast }) {
                 </div>
               </div>
             </div>
+                ))}
+              </div>
+            </section>
           ))}
         </div>
       )}
@@ -731,18 +973,38 @@ export default function Projects({ currentUser, onToast }) {
                   />
                 </div>
 
-                <div style={{ paddingTop: '1.25rem' }}>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      checked={editPrototype}
-                      onChange={(e) => setEditPrototype(e.target.checked)}
-                      style={{ width: 18, height: 18 }}
-                    />
-                    <strong style={{ fontSize: '0.88rem' }}>Physical Prototype Available in Lab</strong>
-                  </label>
+                <div className="form-group">
+                  <label className="input-label" htmlFor="editProjectDate">Project Date / Year</label>
+                  <input
+                    id="editProjectDate"
+                    type="date"
+                    className="input-field"
+                    value={editProjectDate}
+                    onChange={(e) => setEditProjectDate(e.target.value)}
+                  />
                 </div>
               </div>
+
+              <div style={{ marginBottom: '1.25rem' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={editPrototype}
+                    onChange={(e) => setEditPrototype(e.target.checked)}
+                    style={{ width: 18, height: 18 }}
+                  />
+                  <strong style={{ fontSize: '0.88rem' }}>Physical Prototype Available in Lab</strong>
+                </label>
+              </div>
+
+              {canChooseRestrictedVisibility && (
+                <VisibilityScopeSelector
+                  value={editVisibility}
+                  onChange={setEditVisibility}
+                  entityLabel="Project"
+                  radioName="editProjectVisibility"
+                />
+              )}
 
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', marginTop: '1.5rem', flexWrap: 'wrap' }}>
                 {isSirOrAdmin && (
@@ -894,18 +1156,38 @@ export default function Projects({ currentUser, onToast }) {
                   />
                 </div>
 
-                <div style={{ paddingTop: '1.25rem' }}>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      checked={newPrototype}
-                      onChange={(e) => setNewPrototype(e.target.checked)}
-                      style={{ width: 18, height: 18 }}
-                    />
-                    <strong style={{ fontSize: '0.88rem' }}>Prototype Already Available</strong>
-                  </label>
+                <div className="form-group">
+                  <label className="input-label" htmlFor="newProjectDate">Project Date / Year</label>
+                  <input
+                    id="newProjectDate"
+                    type="date"
+                    className="input-field"
+                    value={newProjectDate}
+                    onChange={(e) => setNewProjectDate(e.target.value)}
+                  />
                 </div>
               </div>
+
+              <div style={{ marginBottom: '1.25rem' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={newPrototype}
+                    onChange={(e) => setNewPrototype(e.target.checked)}
+                    style={{ width: 18, height: 18 }}
+                  />
+                  <strong style={{ fontSize: '0.88rem' }}>Prototype Already Available</strong>
+                </label>
+              </div>
+
+              {canChooseRestrictedVisibility && (
+                <VisibilityScopeSelector
+                  value={newVisibility}
+                  onChange={setNewVisibility}
+                  entityLabel="Project"
+                  radioName="newProjectVisibility"
+                />
+              )}
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '1.5rem' }}>
                 <button

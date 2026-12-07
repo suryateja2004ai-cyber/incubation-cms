@@ -19,6 +19,7 @@ import {
   Sliders,
   Users,
   HardDrive,
+  Zap,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -32,7 +33,6 @@ import {
 } from 'recharts';
 import {
   getDashboardStats,
-  getDatabaseStorageStatus,
   getStudentsRetentionAudit,
   subscribeToDb,
 } from '../../db/database';
@@ -41,13 +41,11 @@ import { formatDisplayDate } from '../../utils/dateFormatter';
 export default function Dashboard({ setActiveTab, onOpenOcrModal, currentUser }) {
   const isStaff = currentUser?.role === 'staff';
   const [stats, setStats] = useState(null);
-  const [storageStatus, setStorageStatus] = useState(getDatabaseStorageStatus());
   const [unverifiedCount, setUnverifiedCount] = useState(0);
 
   useEffect(() => {
     function loadStats() {
       setStats(getDashboardStats());
-      setStorageStatus(getDatabaseStorageStatus());
       const audit = getStudentsRetentionAudit();
       setUnverifiedCount(audit.needsVerification.length);
     }
@@ -87,10 +85,10 @@ export default function Dashboard({ setActiveTab, onOpenOcrModal, currentUser })
               type="button"
               className="btn btn-secondary"
               onClick={() => setActiveTab('control')}
-              title="Tab 1: Control (Devices & Environment)"
+              title="Power Consumption Section in the laboratory"
             >
-              <Sliders size={18} />
-              Lab Controls
+              <Zap size={18} />
+              Power Consumption
             </button>
           )}
           <button
@@ -120,46 +118,6 @@ export default function Dashboard({ setActiveTab, onOpenOcrModal, currentUser })
           </button>
         </div>
       </div>
-
-      {/* STORAGE PROTECTION BANNER (Visible if storage >= 80%) */}
-      {storageStatus.percentage >= 80 && (
-        <div
-          className={`alert ${storageStatus.percentage >= 95 ? 'alert-danger' : 'alert-warning'}`}
-          style={{
-            marginBottom: '1.25rem',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: '0.75rem',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
-            <HardDrive size={20} />
-            <div>
-              <strong>
-                {storageStatus.percentage >= 95
-                  ? `STORAGE PROTECTION MODE ACTIVE (${storageStatus.percentage}% Used)`
-                  : storageStatus.percentage >= 90
-                  ? `Critical Storage Warning (${storageStatus.percentage}% Used)`
-                  : `Storage Quota Warning (${storageStatus.percentage}% Used)`}
-              </strong>
-              <div className="text-xs" style={{ marginTop: '0.15rem' }}>
-                {storageStatus.percentage >= 95
-                  ? 'Non-essential component and student additions are temporarily paused. Core operations, returns, and lab exits remain 100% active.'
-                  : 'Database quota is reaching capacity. Review and prune expired retention records or download an offline archive.'}
-              </div>
-            </div>
-          </div>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => setActiveTab('backup_restore')}
-          >
-            Manage Storage & Retention
-          </button>
-        </div>
-      )}
 
       {/* UNVERIFIED LEGACY STUDENTS NOTICE */}
       {unverifiedCount > 0 && (
@@ -444,8 +402,9 @@ export default function Dashboard({ setActiveTab, onOpenOcrModal, currentUser })
           <div className="card-body" style={{ maxHeight: '320px', overflowY: 'auto' }}>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
               {stats.categoryBreakdown.map((cat, idx) => {
-                const total = cat.totalStock || 1;
-                const percentIssued = Math.round((cat.issuedStock / total) * 100);
+                const total = Number(cat.totalStock) || 1;
+                const avail = Number(cat.availableStock) || 0;
+                const percentAvailable = Math.min(100, Math.max(0, Math.round((avail / total) * 100)));
                 const color = categoryColors[idx % categoryColors.length];
 
                 return (
@@ -461,17 +420,18 @@ export default function Dashboard({ setActiveTab, onOpenOcrModal, currentUser })
                     <div className="flex-between" style={{ marginBottom: '0.35rem' }}>
                       <span style={{ fontWeight: 700, fontSize: '0.88rem' }}>{cat.name}</span>
                       <span style={{ fontSize: '0.8rem', color: 'var(--neutral-600)' }}>
-                        <strong>{cat.availableStock}</strong> / {cat.totalStock} available
+                        <strong>{avail}</strong> / {cat.totalStock} available ({percentAvailable}%)
                       </span>
                     </div>
                     {/* Progress bar */}
-                    <div style={{ width: '100%', height: 6, background: '#e2e8f0', borderRadius: 999, overflow: 'hidden' }}>
+                    <div style={{ width: '100%', height: 8, background: '#e2e8f0', borderRadius: 999, overflow: 'hidden' }}>
                       <div
                         style={{
-                          width: `${percentIssued}%`,
+                          width: `${percentAvailable}%`,
                           height: '100%',
-                          background: color,
+                          backgroundColor: color,
                           borderRadius: 999,
+                          transition: 'width 0.3s ease',
                         }}
                       />
                     </div>

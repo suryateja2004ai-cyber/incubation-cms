@@ -6,6 +6,7 @@ import {
   LogOut,
   Sliders,
   Layers,
+  Zap,
   Users,
   Shield,
   User,
@@ -43,17 +44,20 @@ export default function Navbar({
   const activeCount = stats?.activeTransactionsCount || 0;
   const insideCount = stats?.studentsInsideCount || 0;
 
-  const isStudent = currentUser?.role === 'student';
-  const isStaff = currentUser?.role === 'staff';
-  const isSir = currentUser?.role === 'sir';
+  const normalizedRole = (currentUser?.role || '').trim().toLowerCase();
+  const isStudent = normalizedRole === 'student';
+  const isFaculty = ['faculty', 'mentor', 'teacher'].includes(normalizedRole);
+  const isPersonalPortalUser = isStudent || isFaculty;
+  const isStaff = normalizedRole === 'staff';
+  const isSir = normalizedRole === 'sir';
   const isAdmin =
-    currentUser?.role === 'admin' ||
-    (currentUser?.rollNumber && currentUser.rollNumber.toLowerCase() === 'admin' && !currentUser?.role);
+    normalizedRole === 'admin' ||
+    (currentUser?.rollNumber && currentUser.rollNumber.toLowerCase() === 'admin' && !normalizedRole);
   const isAdminOrSubstitute =
-    currentUser?.role === 'admin' ||
-    currentUser?.role === 'substitute_admin' ||
-    currentUser?.role === 'sir' ||
-    (!currentUser?.role && !isStaff && !isStudent);
+    normalizedRole === 'admin' ||
+    normalizedRole === 'substitute_admin' ||
+    normalizedRole === 'sir' ||
+    (!normalizedRole && !isStaff && !isPersonalPortalUser);
 
   const [staffInside, setStaffInside] = useState(false);
   const [isTogglingPresence, setIsTogglingPresence] = useState(false);
@@ -138,42 +142,44 @@ export default function Navbar({
         </div>
       </div>
 
-      {/* TWO MAIN APPLICATION TABS SWITCHER */}
-      <div className="main-tab-nav" data-tour="main-tab-nav">
-        {!isStaff && (
+      {/* TWO MAIN APPLICATION TABS SWITCHER (Admin & Sub-Admin Only) */}
+      {!isPersonalPortalUser && (
+        <div className="main-tab-nav" data-tour="main-tab-nav">
+          {!isStaff && (
+            <button
+              type="button"
+              className={`main-tab-pill ${mainTab === 'control' || activeTab === 'control' ? 'active' : ''}`}
+              onClick={() => {
+                if (setMainTab) setMainTab('control');
+                if (setActiveTab) setActiveTab('control');
+              }}
+              data-tour="main-tab-control"
+              title="Power Consumption Section in the laboratory"
+            >
+              <Zap size={16} />
+              <span className="tab-full-label">Power Consumption</span>
+              <span className="tab-short-label">Power</span>
+            </button>
+          )}
+
           <button
             type="button"
-            className={`main-tab-pill ${mainTab === 'control' || activeTab === 'control' ? 'active' : ''}`}
+            className={`main-tab-pill ${mainTab === 'management' && activeTab !== 'control' ? 'active' : ''}`}
             onClick={() => {
-              if (setMainTab) setMainTab('control');
-              if (setActiveTab) setActiveTab('control');
+              if (setMainTab) setMainTab('management');
+              if (activeTab === 'control') {
+                if (setActiveTab) setActiveTab('dashboard');
+              }
             }}
-            data-tour="main-tab-control"
-            title={isStudent ? 'Tab 1: Lab Controls (Lights & Fans)' : 'Tab 1: Lab Environmental & Device Controls'}
+            data-tour="main-tab-management"
+            title={isStaff ? 'Tab 2: Lab Desk Management' : 'Tab 2: Components & Lab Administration'}
           >
-            <Sliders size={16} />
-            <span className="tab-full-label">{isStudent ? 'Tab 1: Lab Controls' : 'Tab 1: Control'}</span>
-            <span className="tab-short-label">Control</span>
+            <Layers size={16} />
+            <span className="tab-full-label">{isStaff ? 'Tab 2: Desk Management' : 'Tab 2: Lab Management'}</span>
+            <span className="tab-short-label">{isStaff ? 'Desk' : 'Management'}</span>
           </button>
-        )}
-
-        <button
-          type="button"
-          className={`main-tab-pill ${mainTab === 'management' && activeTab !== 'control' ? 'active' : ''}`}
-          onClick={() => {
-            if (setMainTab) setMainTab('management');
-            if (activeTab === 'control') {
-              if (setActiveTab) setActiveTab(isStudent ? 'student_portal' : 'dashboard');
-            }
-          }}
-          data-tour="main-tab-management"
-          title={isStudent ? 'Tab 2: My Personal Records & Portal' : isStaff ? 'Tab 2: Lab Desk Management' : 'Tab 2: Components & Lab Administration'}
-        >
-          <Layers size={16} />
-          <span className="tab-full-label">{isStudent ? 'Tab 2: Student Portal' : isStaff ? 'Tab 2: Desk Management' : 'Tab 2: Lab Management'}</span>
-          <span className="tab-short-label">{isStudent ? 'Portal' : 'Management'}</span>
-        </button>
-      </div>
+        </div>
+      )}
 
       <div className="navbar-actions">
         {/* Help & Interactive Guided Tours Button */}

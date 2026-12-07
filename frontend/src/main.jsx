@@ -3,7 +3,10 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './app/App';
 import ErrorBoundary from './components/common/ErrorBoundary';
+import { installGlobalApiFetchInterceptor } from './utils/apiConfig';
 import './styles/index.css';
+
+installGlobalApiFetchInterceptor();
 
 // Register PWA Service Worker in production; unregister in development to avoid caching dev assets
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {

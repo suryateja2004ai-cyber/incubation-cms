@@ -31,6 +31,7 @@ import {
 import {
   toggleLabAttendance,
   getLabVisits,
+  getAttendanceHistoryByDateRange,
   getStudentActiveVisit,
   getStudentsCurrentlyInside,
   getUserByRoll,
@@ -39,6 +40,14 @@ import {
 } from '../../db/database';
 import { faceApiService } from '../../services/biometric/faceApiService';
 import FaceRegistrationModal from '../../components/biometrics/FaceRegistrationModal';
+import CameraDeviceSelector from '../../components/biometrics/CameraDeviceSelector';
+import {
+  getSavedCameraSelection,
+  openCameraStream,
+  formatCameraError,
+  isBackCameraSelection,
+  listVideoInputDevices,
+} from '../../utils/cameraDevices';
 
 // State Machine constants
 const SERVICE_STATES = {
@@ -58,6 +67,8 @@ export default function FaceAttendance({ currentUser, onToast, onOpenBarcodeScan
   const [isRetryingService, setIsRetryingService] = useState(false);
   const [cameraErrorMessage, setCameraErrorMessage] = useState('');
   const [simThreshold, setSimThreshold] = useState(0.38);
+  const [selectedCameraId, setSelectedCameraId] = useState(() => getSavedCameraSelection());
+  const [videoDevices, setVideoDevices] = useState([]);
 
   // Interactive Confirmation & Ambiguity Dialog States
   const [activeAmbiguityModal, setActiveAmbiguityModal] = useState(null);
@@ -175,38 +186,26 @@ export default function FaceAttendance({ currentUser, onToast, onOpenBarcodeScan
     setStudentsInsideCount(inside.length);
   }
 
-  // Load today's visits from database into activity feed
+  // Load today's unified attendance (Students, Registered Faculty & Visitors) into activity feed
   const loadTodayEvents = useCallback(() => {
-    const allVisits = getLabVisits() || [];
     const today = new Date();
     const todayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-
-    const todayVisits = allVisits.filter((v) => {
-      if (!v || !v.entryTime) return false;
-      const vDate = new Date(v.entryTime);
-      const vKey = `${vDate.getFullYear()}-${String(vDate.getMonth() + 1).padStart(2, '0')}-${String(vDate.getDate()).padStart(2, '0')}`;
-      return vKey === todayKey;
-    });
-
-    const events = todayVisits.map((v) => {
-      const isInside = v.status === 'inside' && !v.exitTime;
-      const cleanRoll = String(v.studentRoll || '').trim().toUpperCase();
-      const authUser = getUserByRoll(cleanRoll);
-      const studentName = authUser?.name || v.studentName || `Student ${cleanRoll}`;
+    const todayRes = getAttendanceHistoryByDateRange(todayKey, todayKey);
+    const events = (todayRes?.records || []).map((rec) => {
+      const isInside = rec.rawStatus === 'inside';
       return {
-        id: v.id,
-        rollNumber: cleanRoll,
-        studentName,
+        id: rec.id,
+        rollNumber: rec.rollNumber,
+        studentName: rec.studentName,
+        attendeeType: rec.attendeeType || 'Student',
         type: isInside ? 'entry' : 'exit',
         isInside,
-        status: v.status,
-        entryTime: v.entryTime ? new Date(v.entryTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '',
-        exitTime: v.exitTime ? new Date(v.exitTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '',
-        duration: v.durationFormatted || (v.durationMinutes ? `${v.durationMinutes} min` : ''),
-        exitMethod: v.exitMethod,
-        timestamp: v.exitTime
-          ? new Date(v.exitTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-          : new Date(v.entryTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        status: rec.rawStatus,
+        entryTime: rec.entryTime,
+        exitTime: isInside ? '' : rec.exitTime,
+        duration: rec.duration,
+        exitMethod: rec.rawVisit?.exitMethod || rec.rawVisit?.exit_method,
+        timestamp: isInside ? rec.entryTime : rec.exitTime,
       };
     });
 
@@ -237,31 +236,26 @@ export default function FaceAttendance({ currentUser, onToast, onOpenBarcodeScan
     };
   }, [checkHealth, loadTodayEvents]);
 
-  // Camera Management - Reliable Laptop Webcam Workflow
-  async function startCamera() {
+  // Camera Management - Multi-Camera (PC USB Webcams + Phone Front/Back) Workflow
+  async function startCamera(overrideDeviceId = null) {
     setCameraErrorMessage('');
     setStationState(SERVICE_STATES.REQUESTING_CAMERA);
+    const targetId =
+      typeof overrideDeviceId === 'string' && overrideDeviceId
+        ? overrideDeviceId
+        : selectedCameraId || 'facing:user';
+
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
 
     let stream = null;
-
-    // 1. Try ideal HD/VGA constraints first
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          width: { ideal: 640 },
-          height: { ideal: 480 },
-          facingMode: 'user',
-        },
-      });
-    } catch (idealErr) {
-      console.warn('Ideal video constraints failed, retrying generic video...', idealErr);
-      // 2. Fallback to basic generic video constraint
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({ video: true });
-      } catch (fallbackErr) {
-        handleCameraError(fallbackErr);
-        return;
-      }
+      stream = await openCameraStream({ deviceId: targetId, width: 640, height: 480 });
+    } catch (err) {
+      handleCameraError(err);
+      return;
     }
 
     if (!stream) {
@@ -272,7 +266,6 @@ export default function FaceAttendance({ currentUser, onToast, onOpenBarcodeScan
 
     streamRef.current = stream;
 
-    // 3. Connect stream to video element
     const video = videoRef.current;
     if (video) {
       video.srcObject = stream;
@@ -283,24 +276,27 @@ export default function FaceAttendance({ currentUser, onToast, onOpenBarcodeScan
       }
     }
 
+    try {
+      const latest = await listVideoInputDevices();
+      if (latest.length > 0) setVideoDevices(latest);
+    } catch (_) {}
+
     setStationState(SERVICE_STATES.CAMERA_RUNNING);
     isLoopRunningRef.current = true;
     scheduleNextFrame();
   }
 
-  function handleCameraError(err) {
-    let msg = 'Could not access laptop webcam.';
-    if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
-      msg = 'Camera permission was denied. Please click the camera icon in your browser address bar and choose "Always allow", then retry.';
-    } else if (err.name === 'NotReadableError' || err.name === 'TrackStartError') {
-      msg = 'Laptop camera is in use by another application (Zoom, Teams, Skype, or Python script). Please close other camera apps and retry.';
-    } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
-      msg = 'No camera device found on this laptop. Please connect or enable your webcam.';
-    } else if (err.name === 'OverconstrainedError') {
-      msg = 'The requested camera resolution is not supported by your laptop webcam.';
-    } else {
-      msg = `Camera error (${err.name}): ${err.message}`;
+  async function handleCameraDeviceChange(nextId, devs = []) {
+    setSelectedCameraId(nextId);
+    if (devs.length > 0) setVideoDevices(devs);
+    if (isLoopRunningRef.current) {
+      stopCamera();
+      await startCamera(nextId);
     }
+  }
+
+  function handleCameraError(err) {
+    const msg = formatCameraError(err);
     setCameraErrorMessage(msg);
     setStationState(SERVICE_STATES.ERROR);
     if (onToast) onToast(msg);
@@ -367,12 +363,17 @@ export default function FaceAttendance({ currentUser, onToast, onOpenBarcodeScan
       canvas.height = targetH;
       const ctx = canvas.getContext('2d');
 
-      // Mirror horizontally for natural webcam perspective (matching enrollment canvas)
-      ctx.save();
-      ctx.translate(canvas.width, 0);
-      ctx.scale(-1, 1);
-      ctx.drawImage(video, 0, 0, targetW, targetH);
-      ctx.restore();
+      const backCam = isBackCameraSelection(selectedCameraId, videoDevices);
+      if (backCam) {
+        ctx.drawImage(video, 0, 0, targetW, targetH);
+      } else {
+        // Mirror horizontally for natural front/selfie webcam perspective (matching enrollment canvas)
+        ctx.save();
+        ctx.translate(canvas.width, 0);
+        ctx.scale(-1, 1);
+        ctx.drawImage(video, 0, 0, targetW, targetH);
+        ctx.restore();
+      }
 
       const frameBase64 = canvas.toDataURL('image/jpeg', 0.82);
       const res = await faceApiService.recognizeFrame(frameBase64, simThreshold, 0.30, 0.08);
@@ -412,19 +413,11 @@ export default function FaceAttendance({ currentUser, onToast, onOpenBarcodeScan
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
     let primaryUser = primary?.roll_number ? getUserByRoll(primary.roll_number) : null;
-    if (primary?.roll_number === '238W1A0477') {
-      if (!primaryUser) primaryUser = { rollNumber: '238W1A0477', name: 'Harsha Vardhan', role: 'student', department: 'ECE' };
-      else primaryUser.name = 'Harsha Vardhan';
-    } else if (primary?.roll_number === '238W1A0481') {
-      if (!primaryUser) primaryUser = { rollNumber: '238W1A0481', name: 'Hema Priya', role: 'student', department: 'ECE' };
-      else primaryUser.name = 'Hema Priya';
+    if (!primaryUser && primary?.roll_number) {
+      primaryUser = getAllUsers().find((usr) => (usr.rollNumber || usr.username)?.toUpperCase() === primary.roll_number.toUpperCase());
     }
     if (!primaryUser && primary?.roll_number && primary?.name && primary?.is_known) {
       primaryUser = registerBiometricUserIfMissing(primary.roll_number, primary.name);
-    }
-    if (!primaryUser && primary?.roll_number) {
-      const u = getAllUsers().find((usr) => (usr.rollNumber || usr.username)?.toUpperCase() === primary.roll_number.toUpperCase());
-      if (u) primaryUser = u;
     }
     const isPrimaryVerified = primary?.is_known && !!primaryUser;
 
@@ -441,27 +434,19 @@ export default function FaceAttendance({ currentUser, onToast, onOpenBarcodeScan
     ctx.stroke();
     ctx.setLineDash([]);
 
+    const backCam = isBackCameraSelection(selectedCameraId, videoDevices);
     faces.forEach((face) => {
       const [x1, y1, x2, y2] = face.bbox;
-      // Flip bounding box coordinates horizontally (mirrored video)
       const boxW = x2 - x1;
-      const flippedX1 = canvas.width - x2;
+      const flippedX1 = backCam ? x1 : canvas.width - x2;
 
       // Authoritative validation against CMS student directory, with auto biometric link
       let authoritativeUser = face.roll_number ? getUserByRoll(face.roll_number) : null;
-      if (face.roll_number === '238W1A0477') {
-        if (!authoritativeUser) authoritativeUser = { rollNumber: '238W1A0477', name: 'Harsha Vardhan', role: 'student', department: 'ECE' };
-        else authoritativeUser.name = 'Harsha Vardhan';
-      } else if (face.roll_number === '238W1A0481') {
-        if (!authoritativeUser) authoritativeUser = { rollNumber: '238W1A0481', name: 'Hema Priya', role: 'student', department: 'ECE' };
-        else authoritativeUser.name = 'Hema Priya';
+      if (!authoritativeUser && face.roll_number) {
+        authoritativeUser = getAllUsers().find((usr) => (usr.rollNumber || usr.username)?.toUpperCase() === face.roll_number.toUpperCase());
       }
       if (!authoritativeUser && face.roll_number && face.name && face.is_known) {
         authoritativeUser = registerBiometricUserIfMissing(face.roll_number, face.name);
-      }
-      if (!authoritativeUser && face.roll_number) {
-        const u = getAllUsers().find((usr) => (usr.rollNumber || usr.username)?.toUpperCase() === face.roll_number.toUpperCase());
-        if (u) authoritativeUser = u;
       }
       const isKnown = face.is_known && !!authoritativeUser;
       const isUnlinkedCandidate = face.is_known && !authoritativeUser;
@@ -620,19 +605,11 @@ export default function FaceAttendance({ currentUser, onToast, onOpenBarcodeScan
       const rollNumber = primary.roll_number.toUpperCase();
       if (rollNumber.length < 4) return;
       let authoritativeUser = getUserByRoll(rollNumber);
-      if (rollNumber === '238W1A0477') {
-        if (!authoritativeUser) authoritativeUser = { rollNumber: '238W1A0477', name: 'Harsha Vardhan', role: 'student', department: 'ECE' };
-        else authoritativeUser.name = 'Harsha Vardhan';
-      } else if (rollNumber === '238W1A0481') {
-        if (!authoritativeUser) authoritativeUser = { rollNumber: '238W1A0481', name: 'Hema Priya', role: 'student', department: 'ECE' };
-        else authoritativeUser.name = 'Hema Priya';
+      if (!authoritativeUser) {
+        authoritativeUser = getAllUsers().find((usr) => (usr.rollNumber || usr.username)?.toUpperCase() === rollNumber);
       }
       if (!authoritativeUser && primary.name) {
         authoritativeUser = registerBiometricUserIfMissing(rollNumber, primary.name);
-      }
-      if (!authoritativeUser) {
-        const u = getAllUsers().find((usr) => (usr.rollNumber || usr.username)?.toUpperCase() === rollNumber);
-        if (u) authoritativeUser = u;
       }
 
       // Enforce strict CMS account validation: unlinked faces must NEVER trigger attendance or display another name
@@ -877,7 +854,7 @@ export default function FaceAttendance({ currentUser, onToast, onOpenBarcodeScan
         </div>
       </div>
 
-      {/* CLOUD BIOMETRIC ACTIVE BANNER */}
+      {/* LOCAL INTRANET BIOMETRIC ACTIVE BANNER */}
       <div
         className="card"
         style={{
@@ -895,12 +872,9 @@ export default function FaceAttendance({ currentUser, onToast, onOpenBarcodeScan
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
           <CheckCircle2 size={18} style={{ color: '#10b981' }} />
           <span style={{ fontSize: '0.88rem', fontWeight: 600, color: 'var(--neutral-800)' }}>
-            <strong>Cloud Face Biometrics:</strong> Online & Ready (Browser-Native AI • Zero local terminal required)
+            <strong>Local Face Biometrics:</strong> Online &amp; Ready (Browser-Native AI • Zero local terminal required)
           </span>
         </div>
-        <span style={{ fontSize: '0.78rem', color: '#065f46', fontWeight: 700, background: '#d1fae5', padding: '0.2rem 0.6rem', borderRadius: '4px' }}>
-          Neon Cloud Vector Active
-        </span>
       </div>
 
       {/* CAMERA ERROR BANNER */}
@@ -980,6 +954,13 @@ export default function FaceAttendance({ currentUser, onToast, onOpenBarcodeScan
                   <option value={0.45}>Ultra Strict (0.45)</option>
                 </select>
               </div>
+
+              <CameraDeviceSelector
+                value={selectedCameraId}
+                onChange={handleCameraDeviceChange}
+                onDevicesLoaded={setVideoDevices}
+                compact={true}
+              />
             </div>
 
             {/* Camera Power Button - Always Responsive */}
@@ -1029,7 +1010,7 @@ export default function FaceAttendance({ currentUser, onToast, onOpenBarcodeScan
                 width: '100%',
                 height: '100%',
                 objectFit: 'cover',
-                transform: 'scaleX(-1)', // Mirrored webcam
+                transform: isBackCameraSelection(selectedCameraId, videoDevices) ? 'none' : 'scaleX(-1)',
                 display: isCameraActive ? 'block' : 'none',
               }}
             />
@@ -1221,7 +1202,7 @@ export default function FaceAttendance({ currentUser, onToast, onOpenBarcodeScan
           <div className="card" style={{ padding: '1.25rem' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
               <h4 style={{ fontSize: '0.96rem', fontWeight: 800, margin: 0, color: 'var(--neutral-900)' }}>
-                Today's Face Attendance
+                Today&apos;s Attendance (Students, Faculty &amp; Visitors)
               </h4>
               <span className="badge badge-neutral" style={{ fontSize: '0.72rem' }}>
                 {todayFaceEvents.length} Recorded
@@ -1261,6 +1242,28 @@ export default function FaceAttendance({ currentUser, onToast, onOpenBarcodeScan
                             }}
                           >
                             {evt.rollNumber}
+                          </span>
+                          <span
+                            className="badge"
+                            style={{
+                              fontSize: '0.68rem',
+                              padding: '0.12rem 0.4rem',
+                              fontWeight: 700,
+                              background:
+                                evt.attendeeType === 'Faculty'
+                                  ? '#d1fae5'
+                                  : evt.attendeeType === 'Visitor'
+                                  ? '#ccfbf1'
+                                  : '#e0e7ff',
+                              color:
+                                evt.attendeeType === 'Faculty'
+                                  ? '#065f46'
+                                  : evt.attendeeType === 'Visitor'
+                                  ? '#0f766e'
+                                  : '#3730a3',
+                            }}
+                          >
+                            {evt.attendeeType || 'Student'}
                           </span>
                           <span
                             className={`badge ${evt.isInside ? 'badge-success' : 'badge-warning'}`}

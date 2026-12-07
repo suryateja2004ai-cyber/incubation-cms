@@ -2,7 +2,7 @@
 // Dynamic role-based navigation sidebar
 // Supports Admin, Substitute Admin, and Regular Student views
 
-import React from 'react';
+import React, { useState } from 'react';
 import {
   LayoutDashboard,
   Cpu,
@@ -26,11 +26,18 @@ import {
   ScanLine,
   Layers,
   Calendar,
+  Zap,
   Award,
   Camera,
   HelpCircle,
+  Eye,
+  EyeOff,
+  Key,
+  Mail,
+  Lock,
 } from 'lucide-react';
 import VrsecHandLogo from '../common/VrsecHandLogo';
+import ClosestRelativePhoneField from '../common/ClosestRelativePhoneField';
 
 export default function Sidebar({
   currentUser,
@@ -49,11 +56,54 @@ export default function Sidebar({
 }) {
   const isStudent = currentUser?.role === 'student';
   const isStaff = currentUser?.role === 'staff';
+  const isFaculty =
+    currentUser?.role === 'faculty' ||
+    currentUser?.role === 'mentor' ||
+    currentUser?.role === 'teacher';
+  const [isFacultyAccountOpen, setIsFacultyAccountOpen] = useState(false);
+  const [facultyProfileData, setFacultyProfileData] = useState(null);
+  const [showFacultyOwnPass, setShowFacultyOwnPass] = useState(false);
+  const [facultyNewEmail, setFacultyNewEmail] = useState('');
+  const [facultyNewPass, setFacultyNewPass] = useState('');
+  const [facultyNewRelativePhone, setFacultyNewRelativePhone] = useState('');
+  const [facultySaveMsg, setFacultySaveMsg] = useState('');
+
+  async function handleOpenFacultyProfile() {
+    setFacultySaveMsg('');
+    setShowFacultyOwnPass(false);
+    setFacultyNewPass('');
+    setFacultyNewRelativePhone('');
+    setIsFacultyAccountOpen(true);
+    try {
+      const token = typeof localStorage !== 'undefined' ? localStorage.getItem('vrsec_auth_token') : null;
+      const res = await fetch('/api/auth/my-account', {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (res.ok) {
+        const d = await res.json();
+        if (d?.account) {
+          setFacultyProfileData(d.account);
+          setFacultyNewEmail(d.account.email || '');
+          return;
+        }
+      }
+    } catch (_) {}
+    setFacultyProfileData({
+      roll_number: currentUser?.username || currentUser?.rollNumber || '',
+      student_name: currentUser?.name || '',
+      email: currentUser?.email || '',
+      password: '',
+    });
+    setFacultyNewEmail(currentUser?.email || '');
+  }
+  const normalizedRole = (currentUser?.role || '').trim().toLowerCase();
+  const isStrictAdminOrSubAdmin =
+    normalizedRole === 'admin' || normalizedRole === 'substitute_admin';
   const isAdminOrSubstitute =
-    currentUser?.role === 'admin' ||
-    currentUser?.role === 'substitute_admin' ||
-    currentUser?.role === 'sir' ||
-    (!currentUser?.role && !isStaff && !isStudent);
+    normalizedRole === 'admin' ||
+    normalizedRole === 'substitute_admin' ||
+    normalizedRole === 'sir' ||
+    (!normalizedRole && !isStaff && !isStudent && !isFaculty);
 
   // Navigation Items for Staff (Restricted Desk Dashboard)
   const staffCoreItems = [
@@ -133,12 +183,21 @@ export default function Sidebar({
 
   // Navigation Items for Admin & Substitute Admin
   const adminCoreItems = [
-    {
-      id: 'control',
-      label: 'Tab 1: Control',
-      icon: Sliders,
-      isMainTab: true,
-    },
+    ...(isStrictAdminOrSubAdmin
+      ? [
+          {
+            id: 'control',
+            label: 'Power Consumption',
+            icon: Zap,
+            isMainTab: true,
+          },
+          {
+            id: 'zones_monitor',
+            label: 'Camera 3×3 Zones',
+            icon: Eye,
+          },
+        ]
+      : []),
     {
       id: 'dashboard',
       label: 'Dashboard',
@@ -213,8 +272,8 @@ export default function Sidebar({
     },
     {
       id: 'domains_holidays',
-      label: 'Domains & Calendar',
-      icon: Calendar,
+      label: 'Domains & Lab Hours',
+      icon: Layers,
     },
   ];
 
@@ -278,12 +337,6 @@ export default function Sidebar({
       id: 'complaints',
       label: 'Submit Complaint / Request',
       icon: AlertTriangle,
-    },
-    {
-      id: 'control',
-      label: 'Tab 1: Lab Controls',
-      icon: Sliders,
-      isMainTab: true,
     },
   ];
 
@@ -350,10 +403,10 @@ export default function Sidebar({
         </div>
 
         <nav className="sidebar-nav">
-          {/* STUDENT NAVIGATION */}
-          {isStudent ? (
+          {/* STUDENT & FACULTY PORTAL NAVIGATION */}
+          {(isStudent || isFaculty) ? (
             <>
-              <span className="nav-section-title">Student Portal</span>
+              <span className="nav-section-title">{isFaculty ? 'Faculty Portal' : 'Student Portal'}</span>
               {studentItems.map((item) => {
                 const Icon = item.icon;
                 const isActive = (item.isMainTab || item.id === 'control')
@@ -608,7 +661,14 @@ export default function Sidebar({
 
         {/* User Card at bottom of sidebar */}
         <div className="sidebar-footer">
-          <div className="sidebar-user-card">
+          <div
+            className="sidebar-user-card"
+            onClick={() => {
+              if (isFaculty) handleOpenFacultyProfile();
+            }}
+            style={isFaculty ? { cursor: 'pointer' } : undefined}
+            title={isFaculty ? 'Click to view/edit your Email & Private Password' : undefined}
+          >
             <div className="sidebar-user-info">
               <div
                 className="user-avatar"
@@ -618,6 +678,8 @@ export default function Sidebar({
                       ? 'var(--primary)'
                       : currentUser?.role === 'substitute_admin'
                       ? '#0284c7'
+                      : isFaculty
+                      ? '#047857'
                       : currentUser?.role === 'sir'
                       ? '#7c3aed'
                       : currentUser?.role === 'staff'
@@ -645,6 +707,8 @@ export default function Sidebar({
                 <div style={{ fontSize: '0.73rem', color: 'var(--neutral-500)' }}>
                   {currentUser?.role === 'admin'
                     ? 'Super Admin'
+                    : isFaculty
+                    ? `Faculty (${currentUser?.department || 'Dept'}) • My Account`
                     : currentUser?.role === 'sir'
                     ? 'Lab Director / Sir'
                     : currentUser?.role === 'substitute_admin'
@@ -655,12 +719,173 @@ export default function Sidebar({
                 </div>
               </div>
             </div>
-            <span title="Neon Cloud PostgreSQL Database Active" style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', color: '#10b981' }}>
+            <span title="PostgreSQL Database Active" style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', color: '#10b981' }}>
               <Cloud size={16} />
             </span>
           </div>
         </div>
       </aside>
+
+      {/* Faculty Own Account Modal (Email & Password visible strictly in faculty's own login) */}
+      {isFaculty && isFacultyAccountOpen && (
+        <div className="modal-backdrop" style={{ zIndex: 10000 }}>
+          <div className="modal-content" style={{ maxWidth: '450px' }}>
+            <div className="flex-between" style={{ marginBottom: '1rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <User size={19} className="text-primary" />
+                <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 800 }}>
+                  My Faculty Account ({facultyProfileData?.roll_number || currentUser?.username})
+                </h3>
+              </div>
+              <button type="button" className="btn-icon" onClick={() => setIsFacultyAccountOpen(false)}>
+                <X size={18} />
+              </button>
+            </div>
+
+            {facultySaveMsg && (
+              <div className="alert alert-success" style={{ marginBottom: '1rem', fontSize: '0.82rem' }}>
+                {facultySaveMsg}
+              </div>
+            )}
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const targetId = facultyProfileData?.roll_number || currentUser?.username;
+                const cleanRel = facultyNewRelativePhone.replace(/\D/g, '');
+                if (cleanRel && cleanRel.length !== 10) {
+                  alert('Closest relative phone number must be strictly 10 digits.');
+                  return;
+                }
+                const res = await fetch('/api/auth/update-account', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    roll_number: targetId,
+                    email: facultyNewEmail.trim(),
+                    password: facultyNewPass.trim() ? facultyNewPass.trim() : undefined,
+                    relative_phone: !facultyProfileData?.has_recovery_relative_phone && cleanRel ? cleanRel : undefined,
+                    role: 'faculty',
+                  }),
+                });
+                const d = await res.json();
+                if (res.ok && d.success) {
+                  setFacultyProfileData((prev) => ({
+                    ...prev,
+                    email: facultyNewEmail.trim(),
+                    password: facultyNewPass.trim() ? facultyNewPass.trim() : prev?.password,
+                    has_recovery_relative_phone: prev?.has_recovery_relative_phone || cleanRel.length === 10,
+                  }));
+                  setFacultyNewPass('');
+                  setFacultyNewRelativePhone('');
+                  setFacultySaveMsg('Saved! Your faculty security settings have been updated.');
+                } else {
+                  alert(d.detail || d.error || 'Failed to update account.');
+                }
+              }}
+            >
+              <div className="form-group" style={{ marginBottom: '1rem' }}>
+                <label className="input-label">
+                  <Mail size={14} /> Contact Email (Optional)
+                </label>
+                <input
+                  type="email"
+                  className="input-field font-mono"
+                  placeholder="Optional contact email"
+                  value={facultyNewEmail}
+                  onChange={(e) => setFacultyNewEmail(e.target.value)}
+                />
+              </div>
+
+              {facultyProfileData?.has_recovery_relative_phone ? (
+                <div
+                  style={{
+                    marginBottom: '1rem',
+                    padding: '0.65rem 0.8rem',
+                    borderRadius: '8px',
+                    background: '#f8fafc',
+                    border: '1px solid #cbd5e1',
+                    fontSize: '0.78rem',
+                    color: '#334155',
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: '0.45rem',
+                  }}
+                >
+                  <Lock size={15} style={{ color: '#047857', flexShrink: 0, marginTop: '2px' }} />
+                  <div>
+                    <strong>Closest Relative Recovery Number: Locked &amp; Hidden</strong>
+                    <div style={{ color: '#64748b', marginTop: '0.15rem' }}>
+                      Encrypted offline recovery is active. Nobody (not Admin, Sub-Admin, or yourself) can view or retrieve this 10-digit number.
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <ClosestRelativePhoneField
+                  value={facultyNewRelativePhone}
+                  onChange={setFacultyNewRelativePhone}
+                  required={false}
+                  id="sidebarSetRelativePhone"
+                  label="Set Closest Relative Phone Number (One-Time Lock, 10 Digits)"
+                />
+              )}
+
+              <div className="form-group" style={{ marginBottom: '1rem' }}>
+                <label className="input-label">
+                  <Key size={14} /> Current Password (Visible Only to You)
+                </label>
+                <div style={{ position: 'relative' }}>
+                  <input
+                    type={showFacultyOwnPass ? 'text' : 'password'}
+                    className="input-field font-mono"
+                    value={facultyProfileData?.password || ''}
+                    placeholder="••••••••"
+                    readOnly
+                    style={{ background: '#f8fafc', paddingRight: '2.5rem' }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowFacultyOwnPass(!showFacultyOwnPass)}
+                    style={{
+                      position: 'absolute',
+                      right: '10px',
+                      top: '50%',
+                      transform: 'translateY(-50%)',
+                      background: 'none',
+                      border: 'none',
+                      cursor: 'pointer',
+                      color: '#64748b',
+                    }}
+                  >
+                    {showFacultyOwnPass ? <EyeOff size={16} /> : <Eye size={16} />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="form-group" style={{ marginBottom: '1.25rem' }}>
+                <label className="input-label">New Password (Optional)</label>
+                <input
+                  type="password"
+                  minLength={6}
+                  className="input-field"
+                  placeholder="Leave blank to keep current password"
+                  value={facultyNewPass}
+                  onChange={(e) => setFacultyNewPass(e.target.value)}
+                />
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+                <button type="button" className="btn btn-secondary" onClick={() => setIsFacultyAccountOpen(false)}>
+                  Close
+                </button>
+                <button type="submit" className="btn btn-primary">
+                  Save Changes
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </>
   );
 }

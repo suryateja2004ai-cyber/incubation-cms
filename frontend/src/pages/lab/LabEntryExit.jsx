@@ -23,6 +23,7 @@ import {
   Building,
   LogOut,
   Users,
+  GraduationCap,
 } from 'lucide-react';
 import {
   recordLabEntry,
@@ -34,6 +35,7 @@ import {
   getAllUsers,
   getStudentActiveVisit,
   getRollNumberPrefixSuggestions,
+  lookupRegisteredFaculty,
   subscribeToDb,
   recordVisitorLabEntry,
   recordVisitorLabExit,
@@ -107,12 +109,12 @@ export default function LabEntryExit({ currentUser, onToast, onOpenBarcodeScanne
   }
 
   function handleSuffixChange(val) {
-    const cleanSuffix = val.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 2);
+    const cleanSuffix = val.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 20);
     setSuffixInput(cleanSuffix);
     const combined = combinePrefixAndSuffix(selectedPrefix, cleanSuffix);
     setManualRollInput(combined);
 
-    if (combined.length === 10) {
+    if (cleanSuffix.length >= 1) {
       const res = validateStudentRollNumber(combined, getUserByRoll);
       if (res.isValid && res.student) {
         setLiveStudentMatch(res.student);
@@ -128,10 +130,10 @@ export default function LabEntryExit({ currentUser, onToast, onOpenBarcodeScanne
   }
 
   function handleFullRollChange(val) {
-    const clean = val.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10);
+    const clean = val.toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 50);
     setManualRollInput(clean);
 
-    if (clean.length === 10) {
+    if (clean.length >= 1) {
       const res = validateStudentRollNumber(clean, getUserByRoll);
       if (res.isValid && res.student) {
         setLiveStudentMatch(res.student);
@@ -169,8 +171,65 @@ export default function LabEntryExit({ currentUser, onToast, onOpenBarcodeScanne
     setSuffixInput('');
     setLiveStudentMatch(null);
     setLiveValidationError('');
+    setFacultyEmpId('');
+    setMatchedFaculty(null);
+    setFacultyLookupError('');
     setIsScanning(false);
     setIsConfirming(false);
+  }
+
+  async function handleLookupFaculty(e) {
+    if (e && e.preventDefault) e.preventDefault();
+    setErrorMessage('');
+    setCompletionMessage(null);
+    setFacultyLookupError('');
+    setMatchedFaculty(null);
+    const cleanEmp = facultyEmpId.trim();
+    if (!cleanEmp) {
+      setFacultyLookupError('Please type your registered Faculty Employee ID.');
+      return;
+    }
+    setIsLookingUpFaculty(true);
+    try {
+      const fac = await lookupRegisteredFaculty(cleanEmp);
+      if (!fac) {
+        setFacultyLookupError(
+          `Employee ID "${cleanEmp}" is not a registered Faculty account. Unregistered faculty or external guests must record attendance in Guest / Visitor Attendance.`
+        );
+      } else {
+        setMatchedFaculty(fac);
+      }
+    } finally {
+      setIsLookingUpFaculty(false);
+    }
+  }
+
+  async function handleConfirmFacultyAttendance() {
+    if (!matchedFaculty || isConfirmingFaculty) return;
+    setIsConfirmingFaculty(true);
+    setErrorMessage('');
+    try {
+      const empKey = matchedFaculty.rollNumber || matchedFaculty.username;
+      const res = await toggleLabAttendance(empKey, 'Employee ID', currentUser);
+      setCompletionMessage({
+        type: res.action === 'ENTRY' ? 'success' : 'info',
+        action: res.action,
+        title: res.action === 'ENTRY' ? 'Faculty Lab Entry Recorded' : 'Faculty Lab Exit Recorded',
+        subtitle: `Employee ID: ${empKey} (${matchedFaculty.name})`,
+        details: res.action === 'ENTRY'
+          ? `Welcome, ${matchedFaculty.name}! Entry recorded in Today's Attendance.`
+          : `Goodbye, ${matchedFaculty.name}! Duration: ${res.durationFormatted}. Saved in Today's Attendance.`,
+      });
+      if (onToast) {
+        onToast(`${matchedFaculty.name} (${empKey}) — ${res.action === 'ENTRY' ? 'Entered Lab' : 'Exited Lab'}`);
+      }
+      setMatchedFaculty(null);
+      setFacultyEmpId('');
+    } catch (err) {
+      setErrorMessage(err.message || 'Failed to record faculty attendance.');
+    } finally {
+      setIsConfirmingFaculty(false);
+    }
   }
 
   // First-Visit Registration Form State
@@ -182,6 +241,13 @@ export default function LabEntryExit({ currentUser, onToast, onOpenBarcodeScanne
   const [regStartDate, setRegStartDate] = useState(new Date().toISOString().slice(0, 10));
   const [regAcademicYear, setRegAcademicYear] = useState('1');
   const [enrollmentStep, setEnrollmentStep] = useState(null);
+
+  // Registered Faculty Employee ID Entry State (NO prefix shortcuts)
+  const [facultyEmpId, setFacultyEmpId] = useState('');
+  const [matchedFaculty, setMatchedFaculty] = useState(null);
+  const [facultyLookupError, setFacultyLookupError] = useState('');
+  const [isLookingUpFaculty, setIsLookingUpFaculty] = useState(false);
+  const [isConfirmingFaculty, setIsConfirmingFaculty] = useState(false);
 
   // Visitor Attendance Form State (Non-Registered & Occasional Visitors)
   const [visitorName, setVisitorName] = useState('');
@@ -374,12 +440,8 @@ export default function LabEntryExit({ currentUser, onToast, onOpenBarcodeScanne
     setErrorMessage('');
 
     const cleanRoll = regRoll.trim().toUpperCase();
-    if (!cleanRoll) {
-      setErrorMessage('Roll Number is required.');
-      return;
-    }
-    if (cleanRoll.length !== 10) {
-      setErrorMessage('Student Roll Number must be strictly 10 characters (e.g. 238W1A0477).');
+    if (!cleanRoll || cleanRoll.length > 50) {
+      setErrorMessage('Roll Number must be between 1 and 50 characters.');
       return;
     }
     if (!regPassword || regPassword.trim().length < 6) {
@@ -498,7 +560,7 @@ export default function LabEntryExit({ currentUser, onToast, onOpenBarcodeScanne
         </div>
 
         {/* Mode Switcher */}
-        <div style={{ display: 'flex', gap: '0.5rem', background: '#e2e8f0', padding: '0.25rem', borderRadius: 'var(--radius-md)' }}>
+        <div style={{ display: 'flex', gap: '0.5rem', background: '#e2e8f0', padding: '0.25rem', borderRadius: 'var(--radius-md)', flexWrap: 'wrap' }}>
           <button
             type="button"
             className="btn btn-sm"
@@ -511,6 +573,23 @@ export default function LabEntryExit({ currentUser, onToast, onOpenBarcodeScanne
             onClick={() => handleModeSwitch('attendance')}
           >
             Registered Students
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-sm"
+            style={{
+              background: activeMode === 'faculty' ? '#047857' : 'transparent',
+              color: activeMode === 'faculty' ? '#fff' : 'var(--neutral-700)',
+              border: 'none',
+              fontWeight: 700,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '0.35rem',
+            }}
+            onClick={() => handleModeSwitch('faculty')}
+          >
+            <GraduationCap size={14} /> Registered Faculty
           </button>
 
           <button
@@ -838,7 +917,7 @@ export default function LabEntryExit({ currentUser, onToast, onOpenBarcodeScanne
                             type="text"
                             className="input-field uppercase-input"
                             placeholder="77"
-                            maxLength={2}
+                            maxLength={20}
                             value={suffixInput}
                             onChange={(e) => handleSuffixChange(e.target.value)}
                             style={{
@@ -846,7 +925,7 @@ export default function LabEntryExit({ currentUser, onToast, onOpenBarcodeScanne
                               fontSize: '1.25rem',
                               fontWeight: 900,
                               letterSpacing: '1px',
-                              width: '95px',
+                              width: '120px',
                               textAlign: 'center',
                               borderColor: liveStudentMatch ? '#16a34a' : 'var(--neutral-300)',
                             }}
@@ -869,23 +948,23 @@ export default function LabEntryExit({ currentUser, onToast, onOpenBarcodeScanne
                           <strong style={{ color: 'var(--neutral-900)' }}>
                             {combinePrefixAndSuffix(selectedPrefix, suffixInput)}
                           </strong>{' '}
-                          ({combinePrefixAndSuffix(selectedPrefix, suffixInput).length}/10 characters)
+                          ({combinePrefixAndSuffix(selectedPrefix, suffixInput).length} characters)
                         </div>
                       </div>
                     ) : (
-                      /* Fallback: Direct Full 10-Character Input */
+                      /* Fallback: Direct Roll Number Input */
                       <div className="form-group">
-                        <label className="input-label">Or Type Full 10-Character Roll Number Directly</label>
+                        <label className="input-label">Or Type Roll Number Directly</label>
                         <input
                           type="text"
                           className="input-field uppercase-input"
-                          placeholder="e.g. 238W1A0477"
-                          maxLength={10}
+                          placeholder="e.g. 238W1A0477 or 12345"
+                          maxLength={50}
                           value={manualRollInput}
                           onChange={(e) => handleFullRollChange(e.target.value)}
                         />
                         <span className="input-hint">
-                          Click any prefix suggestion above to auto-fill the first 8 characters
+                          Click any prefix suggestion above to auto-fill common batch prefixes
                         </span>
                       </div>
                     )}
@@ -977,7 +1056,7 @@ export default function LabEntryExit({ currentUser, onToast, onOpenBarcodeScanne
                   onClick={handleIdentify}
                   disabled={
                     isScanning ||
-                    (selectedMethod === 'manual' && (!liveStudentMatch || manualRollInput.length !== 10))
+                    (selectedMethod === 'manual' && (!liveStudentMatch || !manualRollInput.trim()))
                   }
                 >
                   {isScanning ? (
@@ -1090,6 +1169,142 @@ export default function LabEntryExit({ currentUser, onToast, onOpenBarcodeScanne
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* ==================== REGISTERED FACULTY ENTRY & EXIT (EMPLOYEE ID ONLY, NO SHORTCUTS) ==================== */}
+      {activeMode === 'faculty' && (
+        <div style={{ maxWidth: '640px', margin: '0 auto' }}>
+          <div className="card" style={{ border: '1.5px solid #a7f3d0' }}>
+            <div className="card-header" style={{ background: '#ecfdf5', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <GraduationCap size={20} color="#047857" />
+                <div>
+                  <h3 className="card-title" style={{ color: '#065f46', margin: 0 }}>
+                    Registered Faculty Lab Entry / Exit
+                  </h3>
+                  <p className="text-xs" style={{ color: '#047857', margin: 0 }}>
+                    Type your registered Employee ID directly (no roll-number shortcuts).
+                  </p>
+                </div>
+              </div>
+              <span className="badge" style={{ background: '#d1fae5', color: '#065f46', fontWeight: 700 }}>
+                Employee ID Only
+              </span>
+            </div>
+
+            <div className="card-body">
+              <form onSubmit={handleLookupFaculty} style={{ marginBottom: '1.25rem' }}>
+                <div className="form-group" style={{ marginBottom: '0.85rem' }}>
+                  <label className="input-label">Registered Faculty Employee ID *</label>
+                  <div style={{ display: 'flex', gap: '0.6rem' }}>
+                    <input
+                      type="text"
+                      className="input-field font-mono"
+                      placeholder="Type exact Employee ID (e.g. 123456 or 010101)"
+                      value={facultyEmpId}
+                      onChange={(e) => {
+                        setFacultyEmpId(e.target.value);
+                        setMatchedFaculty(null);
+                        setFacultyLookupError('');
+                      }}
+                      autoFocus
+                      required
+                    />
+                    <button
+                      type="submit"
+                      className="btn btn-primary"
+                      disabled={isLookingUpFaculty}
+                      style={{ background: '#047857', borderColor: '#047857', whiteSpace: 'nowrap' }}
+                    >
+                      <Search size={16} /> {isLookingUpFaculty ? 'Checking...' : 'Verify ID'}
+                    </button>
+                  </div>
+                  <span className="input-hint">
+                    Only registered faculty Employee IDs are accepted here. Other visiting teachers or guests should use Visitor Attendance.
+                  </span>
+                </div>
+              </form>
+
+              {facultyLookupError && (
+                <div className="alert alert-danger" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '0.65rem' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                    <AlertCircle size={18} />
+                    <span>{facultyLookupError}</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ background: '#0d9488', color: '#ffffff', fontWeight: 700 }}
+                    onClick={() => {
+                      handleModeSwitch('visitor');
+                      loadActiveVisitors();
+                    }}
+                  >
+                    <Building size={14} /> Open Guest / Visitor Attendance
+                  </button>
+                </div>
+              )}
+
+              {matchedFaculty && (
+                <div
+                  style={{
+                    background: '#f0fdf4',
+                    border: '2px solid #86efac',
+                    borderRadius: 'var(--radius-md)',
+                    padding: '1.25rem',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1rem' }}>
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', color: '#047857', fontWeight: 700, fontSize: '0.85rem' }}>
+                        <CheckCircle2 size={16} /> Registered Faculty Verified
+                      </div>
+                      <div style={{ fontSize: '1.25rem', fontWeight: 900, color: '#0f172a', marginTop: '0.2rem' }}>
+                        {matchedFaculty.name}
+                      </div>
+                      <div className="font-mono text-xs text-muted" style={{ marginTop: '0.2rem' }}>
+                        Employee ID: <strong>{matchedFaculty.rollNumber || matchedFaculty.username}</strong> • Dept: {matchedFaculty.department || 'Academic'}
+                      </div>
+                    </div>
+
+                    {(() => {
+                      const activeFac = getStudentActiveVisit(matchedFaculty.rollNumber || matchedFaculty.username);
+                      return (
+                        <span className={`badge ${activeFac ? 'badge-warning' : 'badge-success'}`} style={{ fontWeight: 700, fontSize: '0.78rem' }}>
+                          {activeFac ? 'Inside Lab • Next: Record Exit' : 'Outside Lab • Next: Record Entry'}
+                        </span>
+                      );
+                    })()}
+                  </div>
+
+                  <button
+                    type="button"
+                    className="btn btn-lg"
+                    disabled={isConfirmingFaculty}
+                    onClick={handleConfirmFacultyAttendance}
+                    style={{
+                      width: '100%',
+                      background: '#047857',
+                      color: '#ffffff',
+                      fontWeight: 700,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '0.5rem',
+                    }}
+                  >
+                    <UserCheck size={18} />
+                    {isConfirmingFaculty
+                      ? 'Recording...'
+                      : getStudentActiveVisit(matchedFaculty.rollNumber || matchedFaculty.username)
+                      ? 'Confirm Faculty Lab Exit'
+                      : 'Confirm Faculty Lab Entry'}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
@@ -1314,15 +1529,15 @@ export default function LabEntryExit({ currentUser, onToast, onOpenBarcodeScanne
                     <input
                       type="text"
                       className="input-field uppercase-input font-mono"
-                      placeholder="e.g. 238W1A0477"
-                      maxLength={10}
-                      minLength={10}
+                      placeholder="e.g. 238W1A0477 or 12345"
+                      maxLength={50}
+                      minLength={1}
                       value={regRoll}
-                      onChange={(e) => setRegRoll(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10))}
+                      onChange={(e) => setRegRoll(e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, ''))}
                       required
                     />
-                    <span className="input-hint" style={{ fontSize: '0.78rem', color: regRoll.length === 10 ? '#16a34a' : 'var(--neutral-500)' }}>
-                      {regRoll.length}/10 characters {regRoll.length === 10 ? '✓ Valid' : '(Must be strictly 10 characters)'}
+                    <span className="input-hint" style={{ fontSize: '0.78rem', color: regRoll.length >= 1 ? '#16a34a' : 'var(--neutral-500)' }}>
+                      {regRoll.length > 0 ? `${regRoll.length} character(s) ✓ Valid` : 'Enter any numeric or alphanumeric roll number'}
                     </span>
                   </div>
                 </div>

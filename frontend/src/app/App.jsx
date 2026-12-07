@@ -46,6 +46,7 @@ import AchievementsEvents from '../pages/events/AchievementsEvents';
 import ResearchPapers from '../pages/research/ResearchPapers';
 import DomainsHolidays from '../pages/admin/DomainsHolidays';
 import ErrorBoundary from '../components/common/ErrorBoundary';
+import CameraZoneLightFanMonitor from '../components/zones/CameraZoneLightFanMonitor';
 import QrEntryChoiceModal from '../components/common/QrEntryChoiceModal';
 import { GuidedTourProvider, useGuidedTour } from '../components/tour/GuidedTourContext';
 import GuidedTourHost from '../components/tour/GuidedTourHost';
@@ -237,9 +238,11 @@ export default function App() {
   function handleLoginSuccess(user) {
     setCurrentUserState(user);
     setIsEntranceStationKiosk(false);
-    addToast(`Welcome, ${user.name} (${user.role === 'student' ? user.rollNumber : user.role})!`);
-    if (user.role === 'student') {
-      setMainTab('management'); // Student Portal
+    const normRole = (user?.role || '').trim().toLowerCase();
+    const isPersonalRole = normRole === 'student' || ['faculty', 'mentor', 'teacher'].includes(normRole);
+    addToast(`Welcome, ${user.name} (${normRole === 'student' ? user.rollNumber : user.role})!`);
+    if (isPersonalRole) {
+      setMainTab('management'); // Student / Faculty Personal Portal
       setActiveTab('student_portal');
     } else {
       setMainTab('management');
@@ -405,13 +408,25 @@ function AuthenticatedAppLayout({
   handleLogout,
 }) {
   const { openHelpCenter } = useGuidedTour();
-  const isStudent = currentUser?.role === 'student';
-  const isStaff = currentUser?.role === 'staff';
+  const normalizedRole = (currentUser?.role || '').trim().toLowerCase();
+  const isStudent = normalizedRole === 'student';
+  const isFaculty = ['faculty', 'mentor', 'teacher'].includes(normalizedRole);
+  const isPersonalPortalUser = isStudent || isFaculty;
+  const isStaff = normalizedRole === 'staff';
+  const isStrictAdminOrSubAdmin =
+    normalizedRole === 'admin' || normalizedRole === 'substitute_admin';
   const isAdminOrSubstitute =
-    currentUser?.role === 'admin' ||
-    currentUser?.role === 'substitute_admin' ||
-    currentUser?.role === 'sir' ||
-    (!currentUser?.role && !isStaff && !isStudent);
+    normalizedRole === 'admin' ||
+    normalizedRole === 'substitute_admin' ||
+    normalizedRole === 'sir' ||
+    (!normalizedRole && !isStaff && !isPersonalPortalUser);
+
+  useEffect(() => {
+    if (isPersonalPortalUser && (mainTab === 'control' || activeTab === 'control')) {
+      setMainTab('management');
+      setActiveTab('student_portal');
+    }
+  }, [isPersonalPortalUser, mainTab, activeTab, setMainTab, setActiveTab]);
 
   return (
     <div className="app-container">
@@ -457,13 +472,13 @@ function AuthenticatedAppLayout({
           <ErrorBoundary
             onReset={() => {
               setMainTab('management');
-              setActiveTab(isStudent ? 'student_portal' : 'dashboard');
+              setActiveTab(isPersonalPortalUser ? 'student_portal' : 'dashboard');
             }}
           >
-          {/* TAB 1: CONTROL (Environmental & Hardware Controls) */}
-          {(mainTab === 'control' || activeTab === 'control') && (
+          {/* TAB 1: POWER CONSUMPTION (Power Consumption Section in the laboratory - Admin & Sub-Admin Only) */}
+          {(mainTab === 'control' || activeTab === 'control') && !isPersonalPortalUser && (
             !isStaff ? (
-              <ErrorBoundary title="Lab Controls & Environment" onReset={() => setActiveTab('control')}>
+              <ErrorBoundary title="Power Consumption Section in the laboratory" onReset={() => setActiveTab('control')}>
                 <ControlTab currentUser={currentUser} onToast={addToast} />
               </ErrorBoundary>
             ) : (
@@ -471,10 +486,10 @@ function AuthenticatedAppLayout({
                 <div className="card-body" style={{ textAlign: 'center', padding: '3.5rem 2rem' }}>
                   <AlertTriangle size={52} style={{ color: 'var(--danger)', margin: '0 auto 1.25rem' }} />
                   <h3 style={{ fontSize: '1.4rem', fontWeight: 800, marginBottom: '0.75rem' }}>
-                    Hardware & Environmental Control Restricted
+                    Access Restricted
                   </h3>
                   <p className="text-muted" style={{ maxWidth: '480px', margin: '0 auto 1.5rem', lineHeight: 1.6 }}>
-                    Direct relay actuation and laboratory environmental overrides are strictly restricted to Lab Administrators and Faculty Directors.
+                    Power consumption analytics are strictly accessible to Lab Administrators and Faculty Directors.
                   </p>
                   <button
                     type="button"
@@ -484,18 +499,18 @@ function AuthenticatedAppLayout({
                       setActiveTab('dashboard');
                     }}
                   >
-                    Return to Lab Management
+                    Return to Desk Management
                   </button>
                 </div>
               </div>
             )
           )}
 
-          {/* TAB 2: COMPONENTS / LAB MANAGEMENT OR STUDENT PORTAL */}
-          {mainTab === 'management' && activeTab !== 'control' && (
+          {/* TAB 2: COMPONENTS / LAB MANAGEMENT OR STUDENT / FACULTY PORTAL */}
+          {((mainTab === 'management' && activeTab !== 'control') || isPersonalPortalUser) && (
             <>
-              {/* REGULAR STUDENT VIEW: Private Student Portal & Student Pages */}
-              {isStudent && (
+              {/* STUDENT & FACULTY VIEW: Private Personal Portal & Student-level Pages Only */}
+              {isPersonalPortalUser && (
                 <>
                   {(activeTab === 'student_portal' || !activeTab || activeTab === 'dashboard') && (
                     <ErrorBoundary title="Student Portal" onReset={() => setActiveTab('student_portal')}>
@@ -689,6 +704,24 @@ function AuthenticatedAppLayout({
                     </ErrorBoundary>
                   )}
 
+                  {activeTab === 'zones_monitor' && (
+                    <ErrorBoundary title="Camera 3x3 Zones Monitor" onReset={() => setActiveTab('dashboard')}>
+                      {isStrictAdminOrSubAdmin ? (
+                        <div className="page-container" style={{ padding: '1.5rem', maxWidth: '1240px', margin: '0 auto' }}>
+                          <CameraZoneLightFanMonitor currentUser={currentUser} />
+                        </div>
+                      ) : (
+                        <div className="card" style={{ margin: '2rem 1rem' }}>
+                          <div className="card-body" style={{ textAlign: 'center', padding: '3rem 1.5rem' }}>
+                            <AlertTriangle size={48} style={{ color: 'var(--danger)', margin: '0 auto 1rem' }} />
+                            <h3 style={{ fontSize: '1.3rem', fontWeight: 800, marginBottom: '0.5rem' }}>Access Restricted</h3>
+                            <p className="text-muted">Camera 3×3 Zones (Lights &amp; Fans) monitor is strictly accessible to Admin and Sub-Admin logins only.</p>
+                          </div>
+                        </div>
+                      )}
+                    </ErrorBoundary>
+                  )}
+
                   {activeTab === 'components' && (
                     <ErrorBoundary title="Components Inventory" onReset={() => setActiveTab('components')}>
                       <Components onToast={addToast} currentUser={currentUser} />
@@ -780,7 +813,7 @@ function AuthenticatedAppLayout({
                   )}
 
                   {activeTab === 'domains_holidays' && (
-                    <ErrorBoundary title="Domains & Holiday Management" onReset={() => setActiveTab('domains_holidays')}>
+                    <ErrorBoundary title="Domains & Lab Hours" onReset={() => setActiveTab('domains_holidays')}>
                       <DomainsHolidays currentUser={currentUser} onToast={addToast} />
                     </ErrorBoundary>
                   )}
@@ -839,7 +872,7 @@ function AuthenticatedAppLayout({
                   )}
 
                   {/* Fallback for unrecognized admin route - NEVER BLANK */}
-                  {(!activeTab || !['dashboard', 'components', 'issue', 'return', 'overdue', 'students_inside', 'face_attendance', 'lab_entry_exit', 'projects', 'achievements_events', 'research_papers', 'complaints', 'domains_holidays', 'authorizations', 'transactions', 'students', 'analytics', 'audit_log', 'settings', 'student_portal'].includes(activeTab)) && (
+                  {(!activeTab || !['dashboard', 'zones_monitor', 'components', 'issue', 'return', 'overdue', 'students_inside', 'face_attendance', 'lab_entry_exit', 'projects', 'achievements_events', 'research_papers', 'complaints', 'domains_holidays', 'authorizations', 'transactions', 'students', 'analytics', 'audit_log', 'settings', 'student_portal'].includes(activeTab)) && (
                     <ErrorBoundary title="Administrative Dashboard" onReset={() => setActiveTab('dashboard')}>
                       <Dashboard
                         setActiveTab={setActiveTab}
@@ -862,7 +895,7 @@ function AuthenticatedAppLayout({
                 className="btn btn-primary"
                 onClick={() => {
                   setMainTab('management');
-                  setActiveTab(isStudent ? 'student_portal' : 'dashboard');
+                  setActiveTab(isPersonalPortalUser ? 'student_portal' : 'dashboard');
                 }}
               >
                 Return to Dashboard

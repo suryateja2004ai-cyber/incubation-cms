@@ -16,9 +16,11 @@ import {
   Building,
   Briefcase,
   UserPlus,
+  GraduationCap,
 } from 'lucide-react';
 import {
   getStudentsCurrentlyInside,
+  getFacultyCurrentlyInside,
   getStudentPersonalStats,
   recordLabExit,
   subscribeToDb,
@@ -28,8 +30,9 @@ import {
 
 export default function StudentsInside({ currentUser, onToast }) {
   const [insideStudents, setInsideStudents] = useState([]);
+  const [insideFaculty, setInsideFaculty] = useState([]);
   const [insideVisitors, setInsideVisitors] = useState([]);
-  const [activeTab, setActiveTab] = useState('students'); // 'students' | 'visitors'
+  const [activeTab, setActiveTab] = useState('students'); // 'students' | 'faculty' | 'visitors'
   const [studentStats, setStudentStats] = useState(null);
 
   const isStudent = currentUser?.role === 'student';
@@ -48,9 +51,10 @@ export default function StudentsInside({ currentUser, onToast }) {
   async function loadData() {
     if (isAdminOrSubstitute) {
       const students = (getStudentsCurrentlyInside() || []).filter(
-        (s) => s && s.studentRoll && s.studentRoll !== '77' && s.studentRoll.length === 10
+        (s) => s && s.studentRoll && String(s.studentRoll).trim().length > 0
       );
       setInsideStudents(students);
+      setInsideFaculty(getFacultyCurrentlyInside() || []);
       try {
         const visitors = await fetchActiveVisitors();
         setInsideVisitors(visitors);
@@ -148,7 +152,7 @@ export default function StudentsInside({ currentUser, onToast }) {
         </div>
 
         <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
-          <div className="stat-card" style={{ padding: '0.65rem 1.25rem', minWidth: '160px', marginBottom: 0 }}>
+          <div className="stat-card" style={{ padding: '0.65rem 1.25rem', minWidth: '150px', marginBottom: 0 }}>
             <div className="stat-card-left">
               <span className="stat-label">Students Inside</span>
               <span className="stat-value" style={{ fontSize: '1.4rem', color: 'var(--primary)' }}>
@@ -157,7 +161,16 @@ export default function StudentsInside({ currentUser, onToast }) {
             </div>
           </div>
 
-          <div className="stat-card" style={{ padding: '0.65rem 1.25rem', minWidth: '160px', marginBottom: 0 }}>
+          <div className="stat-card" style={{ padding: '0.65rem 1.25rem', minWidth: '150px', marginBottom: 0 }}>
+            <div className="stat-card-left">
+              <span className="stat-label">Faculty Inside</span>
+              <span className="stat-value" style={{ fontSize: '1.4rem', color: '#047857' }}>
+                {insideFaculty.length} Faculty
+              </span>
+            </div>
+          </div>
+
+          <div className="stat-card" style={{ padding: '0.65rem 1.25rem', minWidth: '150px', marginBottom: 0 }}>
             <div className="stat-card-left">
               <span className="stat-label">Visitors Inside</span>
               <span className="stat-value" style={{ fontSize: '1.4rem', color: '#0d9488' }}>
@@ -168,8 +181,8 @@ export default function StudentsInside({ currentUser, onToast }) {
         </div>
       </div>
 
-      {/* Tab Switcher: Registered Students vs Visitors */}
-      <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem', borderBottom: '2px solid #e2e8f0', paddingBottom: '0.5rem' }}>
+      {/* Tab Switcher: Registered Students vs Registered Faculty vs Visitors */}
+      <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem', borderBottom: '2px solid #e2e8f0', paddingBottom: '0.5rem', flexWrap: 'wrap' }}>
         <button
           type="button"
           className="btn btn-sm"
@@ -191,6 +204,23 @@ export default function StudentsInside({ currentUser, onToast }) {
           type="button"
           className="btn btn-sm"
           style={{
+            background: activeTab === 'faculty' ? '#047857' : 'transparent',
+            color: activeTab === 'faculty' ? '#fff' : 'var(--neutral-700)',
+            border: 'none',
+            fontWeight: 700,
+            borderRadius: 'var(--radius-sm)',
+            padding: '0.45rem 1rem',
+          }}
+          onClick={() => setActiveTab('faculty')}
+        >
+          <GraduationCap size={15} style={{ marginRight: '6px' }} />
+          Registered Faculty ({insideFaculty.length})
+        </button>
+
+        <button
+          type="button"
+          className="btn btn-sm"
+          style={{
             background: activeTab === 'visitors' ? '#0d9488' : 'transparent',
             color: activeTab === 'visitors' ? '#fff' : 'var(--neutral-700)',
             border: 'none',
@@ -201,7 +231,7 @@ export default function StudentsInside({ currentUser, onToast }) {
           onClick={() => setActiveTab('visitors')}
         >
           <Building size={15} style={{ marginRight: '6px' }} />
-          Lab Visitors & Guests ({insideVisitors.length})
+          Lab Visitors &amp; Guests ({insideVisitors.length})
         </button>
       </div>
 
@@ -262,6 +292,64 @@ export default function StudentsInside({ currentUser, onToast }) {
                   <tr>
                     <td colSpan={6} style={{ textAlign: 'center', padding: '3rem' }} className="text-muted">
                       No students are currently inside the lab.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'faculty' && (
+        <div className="card">
+          <div className="table-responsive">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Faculty Name</th>
+                  <th>Employee ID</th>
+                  <th>Department</th>
+                  <th>Entry Time</th>
+                  <th>Time Spent Inside</th>
+                  <th style={{ textAlign: 'right' }}>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {insideFaculty.length > 0 ? (
+                  insideFaculty.map((fac) => (
+                    <tr key={fac.id}>
+                      <td style={{ fontWeight: 700, color: 'var(--neutral-900)' }}>{fac.studentName}</td>
+                      <td>
+                        <span className="font-mono text-sm" style={{ fontWeight: 700, color: '#047857' }}>
+                          {fac.studentRoll}
+                        </span>
+                      </td>
+                      <td className="text-sm">{fac.department || 'Academic Dept'}</td>
+                      <td className="text-sm">
+                        {fac.entryTime ? new Date(fac.entryTime).toLocaleTimeString() : 'Active'}
+                      </td>
+                      <td>
+                        <span className="badge badge-info" style={{ fontWeight: 700 }}>
+                          <Clock size={12} /> {fac.durationText}
+                        </span>
+                      </td>
+                      <td style={{ textAlign: 'right' }}>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => handleExitStudent(fac.studentRoll)}
+                          title="Record faculty lab exit"
+                        >
+                          <LogOut size={14} /> Record Exit
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                ) : (
+                  <tr>
+                    <td colSpan={6} style={{ textAlign: 'center', padding: '3rem' }} className="text-muted">
+                      No registered faculty are currently inside the lab.
                     </td>
                   </tr>
                 )}

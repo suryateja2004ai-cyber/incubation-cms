@@ -1,65 +1,68 @@
-# Smart Lab Management System — Architecture
+# VRSEC Incubation Centre CMS & Smart-Lab — System Architecture
 
-## 1. System Overview
+## Architectural Tenet: 100% On-Premises & Air-Gapped College Intranet
 
-The **Incubation Centre / Smart Lab Management System** is a full-featured campus operations platform providing inventory management, hardware checkout/return, student entry/exit logging, 4-year retention management, and biometric/vision scanning.
+The system has been refactored from a multi-cloud (Vercel + Neon + Supabase + Cloudflare) architecture into a **100% self-hosted, on-premises intranet application**. It requires **zero external cloud services and zero internet connectivity** to function.
 
----
-
-## 2. Layered Architecture
-
-```mermaid
-graph TD
-    subgraph Client ["Frontend (frontend/src/ - React 19 + Vite 8)"]
-        UI["Tailwind-styled UI & Modals"]
-        App["frontend/src/app/App.jsx (Routing & State)"]
-        Pages["frontend/src/pages/ (Admin, Student, Lab, Auth)"]
-        Components["frontend/src/components/ (Layout, Barcode, OCR)"]
-    end
-
-    subgraph HardwareAndLocal ["Local Hardware & Microservices"]
-        Webcam["Laptop / Device Camera"]
-        OCR["backend/ocr/ (FastAPI + EasyOCR :8000)"]
-        Barcode["Browser-Native BarcodeDetector / ZXing WASM"]
-        ESP32["hardware/ (ESP32 Microcontroller Environment & Relay)"]
-        Biometric["R305 Fingerprint / Biometric Engine"]
-    end
-
-    subgraph DataLayer ["Data & Persistence Layer"]
-        DB["frontend/src/db/database.js (Local Storage + Supabase Client)"]
-        Sync["frontend/src/services/sync/syncService.js (Offline-First Sync)"]
-        Retention["frontend/src/services/storage/storageProtectionService.js"]
-        Supabase["database/supabase/ (PostgreSQL + RLS + Migrations)"]
-    end
-
-    Client --> HardwareAndLocal
-    Client --> DataLayer
-    DataLayer --> Supabase
+```
+                      [College LAN / Wi-Fi: 10.208.x.x]
+                                       │
+                ┌──────────────────────┴──────────────────────┐
+                │                                             │
+      [Web Clients / Laptops]                      [Kiosk Camera Terminal]
+      - Hardware Inventory                         - Real-time Face Attendance
+      - Student Account Portal                     - X-Kiosk-Key Header Check
+      - Project & Research Hub                     - Local Vector Matching
+                │                                             │
+                └──────────────────────┬──────────────────────┘
+                                       │ Port 8000
+                                       ▼
+ ┌──────────────────────────────────────────────────────────────────────────┐
+ │               UNIFIED FASTAPI BACKEND (Python 3.11 + Uvicorn)            │
+ │                                                                          │
+ │  ┌─────────────────────────────────┐  ┌───────────────────────────────┐  │
+ │  │      STATIC ASSET DELIVERY      │  │        REST API ROUTERS       │  │
+ │  │  • Serves frontend/dist         │  │  • /api/auth/ (JWT Auth)      │  │
+ │  │  • SPA HTML fallback routing    │  │  • /api/face/ (Kiosk Biometr.)│  │
+ │  │  • Zero CDN dependencies        │  │  • /api/components/ (Loans)   │  │
+ │  │  • Native offline fonts/assets  │  │  • /api/visitors/ (Attendance)│  │
+ │  └─────────────────────────────────┘  │  • /api/projects/ & pub.     │  │
+ │                                       │  • /api/upload/ (Pillow Opt.) │  │
+ │                                       │  • /api/data/ (DB Reconcile)  │  │
+ │                                       └───────────────────────────────┘  │
+ └───────────────────────┬───────────────────────────────┬──────────────────┘
+                         │                               │
+                         ▼                               ▼
+       ┌──────────────────────────────────┐   ┌──────────────────────────────┐
+       │     ON-PREMISES POSTGRESQL 18    │   │   LOCAL / SMB FILE STORAGE   │
+       │  • Connection: postgresql+psycopg│   │  • Configurable STORAGE_ROOT │
+       │  • Connection pool: 10-20 conns  │   │  • Pillow JPEG (85% quality) │
+       │  • Auto-table creation on startup│   │  • Relative paths in DB      │
+       │  • Multi-user concurrent access  │   │  • Traversal protection      │
+       └──────────────────────────────────┘   └──────────────────────────────┘
 ```
 
 ---
 
-## 3. Directory Layout & Responsibilities
+## Key Refactoring Pillars
 
-| Directory | Primary Responsibility |
-|---|---|
-| `frontend/src/app/` | Root application component (`App.jsx`), global state coordinators, modals. |
-| `frontend/src/components/layout/` | Structural navigation and framing components (`Navbar.jsx`, `Sidebar.jsx`). |
-| `frontend/src/components/barcode/` | Browser-based barcode detection modal (`BarcodeScannerModal.jsx`). |
-| `frontend/src/components/ocr/` | Webcam-based real-time OCR interface (`AiOcrScanner.jsx`, `CameraModal.jsx`). |
-| `frontend/src/pages/admin/` | Management views (Dashboard, Analytics, Audit Log, Students, Inventory, Transactions). |
-| `frontend/src/pages/lab/` | Physical lab attendance and presence tracking (`LabEntryExit.jsx`, `StudentsInside.jsx`). |
-| `frontend/src/pages/student/` | Student self-service portal (`StudentPortal.jsx`). |
-| `frontend/src/pages/auth/` | Staff and administrator authentication (`Login.jsx`). |
-| `frontend/src/services/biometric/` | Biometric fingerprint and facial recognition service layer. |
-| `frontend/src/services/esp32/` | ESP32 environmental telemetry and relay actuator service. |
-| `frontend/src/services/storage/` | Data retention auditing and storage protection policies. |
-| `frontend/src/services/sync/` | Dual-mode offline storage and background Supabase synchronization. |
-| `frontend/src/db/` | Database abstraction layer, schema mappings, sample records, and protected baseline backup. |
-| `frontend/src/lib/` | Third-party client initializers (`supabase.js`). |
-| `frontend/src/styles/` | Global CSS stylesheets, theme tokens, and typography. |
-| `backend/ocr/` | Local Python microservice (OpenCV preprocessing + EasyOCR engine) on port 8000. |
-| `database/supabase/` | PostgreSQL migration scripts and relational schema definitions. |
-| `hardware/` | Microcontroller edge node firmware and communication bridge specs. |
-| `deployment/` | Cloudflare Pages edge hosting configurations and deployment guidelines. |
-| `tests/` | Automated unit tests, integration tests, and reference image fixtures. |
+### 1. Database Migration: Neon Cloud -> Local PostgreSQL
+- Replaced cloud serverless neon-http / websocket drivers with standard connection-pooled SQLAlchemy 2.0 + Psycopg3.
+- All 14 database models (`passwords`, `components`, `issued_components`, `overdue_components`, `visits`, `visitor_attendance`, `student_face_embeddings`, `projects`, `research_publications`, `power_consumption`, `events`, `achievements`, `announcements`, `complaints`) are mapped with SQLAlchemy declarative base.
+- Automatic schema creation (`Base.metadata.create_all`) and initial admin/student account seeding on startup.
+
+### 2. File Storage Refactor: Cloud Storage -> Local/SMB Path
+- File uploads save directly to `STORAGE_ROOT` loaded from `.env`.
+- Supports local folders (`./local_storage`), dedicated server drive letters (`D:\Incubation_Storage`), or Windows SMB shares (`\\10.208.x.x\IncubationShare`).
+- **Pillow Auto-Compression**: Before writing component hardware photos or documents to disk, images are rescaled to max 1920px and re-encoded at 85% JPEG quality. This reduces file size by ~75% to conserve server disk space.
+- Files are streamed securely via authenticated endpoint `/api/files/{category}/{filename}`. Direct filesystem access is shielded from users.
+
+### 3. Unified Server & Air-Gapped Frontend
+- A single Python FastAPI process (`http://0.0.0.0:8000`) serves both the REST API and the compiled React SPA bundle from `frontend/dist`.
+- All external CDN font requests (`fonts.googleapis.com`) have been replaced with local system-ui fonts.
+- Browser-native face vector recognition (128-d) and barcode scanner run entirely client-side without external cloud APIs.
+
+### 4. Security & Discrepancy Prevention
+- Authentication is governed by local JWT tokens signed with `JWT_SECRET`.
+- Face attendance kiosk check-in requires the `X-Kiosk-Key` header matching `KIOSK_API_KEY`.
+- Account and biometrics synchronization is enforced: any update to a student account propagates to face biometrics, preventing name/roll discrepancies.

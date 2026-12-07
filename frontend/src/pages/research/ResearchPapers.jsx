@@ -24,16 +24,26 @@ import {
   createResearchPaper,
   updateResearchPaper,
   deleteResearchPaper,
+  canViewResearchPaper,
   getDomains,
   subscribeToDb,
 } from '../../db/database';
 import { formatDisplayDate } from '../../utils/dateFormatter';
+import {
+  extractRecordYear,
+  matchesYearFilter,
+  groupRecordsByYear,
+} from '../../utils/yearFilter';
+import YearFilterBar, { YearSectionHeader } from '../../components/common/YearFilterBar';
+import VisibilityScopeSelector from '../../components/common/VisibilityScopeSelector';
 
 export default function ResearchPapers({ currentUser, onToast }) {
   const [papers, setPapers] = useState([]);
   const [domains, setDomains] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedDomain, setSelectedDomain] = useState('all');
+  const [yearFilterMode, setYearFilterMode] = useState('all'); // 'all' | 'past3' | 'year'
+  const [selectedYear, setSelectedYear] = useState('');
   const [isSubmitModalOpen, setIsSubmitModalOpen] = useState(false);
 
   // Form state
@@ -51,14 +61,17 @@ export default function ResearchPapers({ currentUser, onToast }) {
   const [publicationDate, setPublicationDate] = useState(new Date().toISOString().slice(0, 10));
   const [isScopusIndexed, setIsScopusIndexed] = useState(false);
   const [isIeeeIndexed, setIsIeeeIndexed] = useState(false);
-  const [isPublic, setIsPublic] = useState(true);
+  const [visibility, setVisibility] = useState('all'); // 'all' | 'faculty_admin'
   const [editingPaperId, setEditingPaperId] = useState(null);
+
+  const normalizedRole = (currentUser?.role || 'student').trim().toLowerCase();
+  const canChooseRestrictedVisibility = ['faculty', 'mentor', 'teacher', 'admin', 'substitute_admin', 'sir'].includes(normalizedRole);
 
   useEffect(() => {
     loadData();
     const unsubscribe = subscribeToDb(() => loadData());
     return () => unsubscribe();
-  }, []);
+  }, [currentUser]);
 
   async function loadData() {
     const localPapers = getResearchPapers();
@@ -66,31 +79,49 @@ export default function ResearchPapers({ currentUser, onToast }) {
     setDomains(getDomains());
 
     try {
-      const res = await fetch('/api/publications');
+      const token = typeof localStorage !== 'undefined' ? localStorage.getItem('vrsec_auth_token') : null;
+      const roleQuery = encodeURIComponent(currentUser?.role || 'student');
+      const res = await fetch(`/api/publications?viewer_role=${roleQuery}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
       if (res.ok) {
         const json = await res.json();
         if (Array.isArray(json?.data) && json.data.length > 0) {
-          const pgPapers = json.data.map((p) => ({
-            id: p.id,
-            title: p.title,
-            abstract: p.abstract || '',
-            domain: p.domain || 'IoT & Embedded Systems',
-            paperType: p.paper_type || 'conference',
-            venue: p.journal_conference_name || '',
-            studentRoll: p.student_roll || '',
-            studentName: p.student_name || '',
-            authors: Array.isArray(p.authors) ? p.authors : [p.student_name || 'Author'],
-            doi: p.doi || '',
-            externalUrl: p.external_url || '',
-            publicationDate: p.publication_date || p.created_at || new Date().toISOString(),
-            isPublic: true,
-            status: 'published',
-          }));
+          const pgPapers = json.data.map((p) => {
+            const vis = p.visibility || (p.is_public === false ? 'faculty_admin' : 'all');
+            return {
+              id: p.id,
+              title: p.title,
+              abstract: p.abstract || '',
+              domain: p.domain || 'IoT & Embedded Systems',
+              paperType: p.paper_type || 'conference',
+              venue: p.journal_conference_name || '',
+              studentRoll: p.student_roll || '',
+              studentName: p.student_name || '',
+              authors: Array.isArray(p.authors) ? p.authors : [p.student_name || 'Author'],
+              doi: p.doi || '',
+              externalUrl: p.external_url || '',
+              publicationDate: p.publication_date || p.created_at || new Date().toISOString(),
+              publicationYear: p.publication_year || undefined,
+              visibility: vis,
+              isPublic: vis === 'all',
+              status: p.status || 'published',
+            };
+          });
 
           const combined = [...localPapers];
           pgPapers.forEach((pgP) => {
-            if (!combined.some((cp) => cp.id === pgP.id || cp.title.toLowerCase() === pgP.title.toLowerCase())) {
+            const existingIdx = combined.findIndex((cp) => cp.id === pgP.id || cp.title.toLowerCase() === pgP.title.toLowerCase());
+            if (existingIdx === -1) {
               combined.push(pgP);
+            } else {
+              combined[existingIdx] = {
+                ...combined[existingIdx],
+                publicationDate: pgP.publicationDate || combined[existingIdx].publicationDate,
+                publicationYear: pgP.publicationYear || combined[existingIdx].publicationYear,
+                visibility: pgP.visibility || combined[existingIdx].visibility,
+                isPublic: (pgP.visibility || combined[existingIdx].visibility) === 'all',
+              };
             }
           });
           setPapers(combined);
@@ -104,7 +135,7 @@ export default function ResearchPapers({ currentUser, onToast }) {
   function resetForm() {
     setTitle('');
     setAuthorsText(currentUser?.name || '');
-    setStudentRoll(currentUser?.rollNumber || '');
+    setStudentRoll(currentUser?.rollNumber || currentUser?.username || '');
     setTeamName('');
     setDomain('');
     setVenue('');
@@ -116,7 +147,7 @@ export default function ResearchPapers({ currentUser, onToast }) {
     setPublicationDate(new Date().toISOString().slice(0, 10));
     setIsScopusIndexed(false);
     setIsIeeeIndexed(false);
-    setIsPublic(true);
+    setVisibility('all');
     setEditingPaperId(null);
   }
 
@@ -141,7 +172,7 @@ export default function ResearchPapers({ currentUser, onToast }) {
     setPublicationDate(p.publicationDate ? p.publicationDate.slice(0, 10) : new Date().toISOString().slice(0, 10));
     setIsScopusIndexed(!!p.isScopusIndexed);
     setIsIeeeIndexed(!!p.isIeeeIndexed);
-    setIsPublic(p.isPublic !== false);
+    setVisibility(p.visibility === 'faculty_admin' || p.isPublic === false ? 'faculty_admin' : 'all');
     setIsSubmitModalOpen(true);
   }
 
@@ -149,6 +180,9 @@ export default function ResearchPapers({ currentUser, onToast }) {
     if (!confirm('Are you sure you want to delete this research publication entry?')) return;
     try {
       await deleteResearchPaper(id, currentUser);
+      try {
+        await fetch(`/api/publications/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      } catch (_) {}
       onToast('Research publication removed.');
       loadData();
     } catch (err) {
@@ -163,7 +197,8 @@ export default function ResearchPapers({ currentUser, onToast }) {
       currentUser.role === 'sir' ||
       currentUser.role === 'substitute_admin';
     if (isSirOrAdmin) return true;
-    if (currentUser.rollNumber && currentUser.rollNumber === p.studentRoll) return true;
+    const actorId = (currentUser.rollNumber || currentUser.username || '').trim().toUpperCase();
+    if (actorId && p.studentRoll && actorId === p.studentRoll.trim().toUpperCase()) return true;
     if (currentUser.name && currentUser.name === p.submittedBy) return true;
     return false;
   }
@@ -176,11 +211,12 @@ export default function ResearchPapers({ currentUser, onToast }) {
         : [currentUser?.name || 'Author'];
 
       const chosenDomain = (domain || '').trim() || 'IoT & Embedded Systems';
+      const chosenVisibility = canChooseRestrictedVisibility ? visibility : 'all';
 
       const payload = {
         title,
         authors,
-        studentRoll: studentRoll || currentUser?.rollNumber || '',
+        studentRoll: studentRoll || currentUser?.rollNumber || currentUser?.username || '',
         teamName,
         domain: chosenDomain,
         venue,
@@ -192,7 +228,8 @@ export default function ResearchPapers({ currentUser, onToast }) {
         publicationDate,
         isScopusIndexed,
         isIeeeIndexed,
-        isPublic,
+        visibility: chosenVisibility,
+        isPublic: chosenVisibility === 'all',
       };
 
       if (editingPaperId) {
@@ -215,12 +252,13 @@ export default function ResearchPapers({ currentUser, onToast }) {
             domain: chosenDomain,
             paper_type: paperType,
             journal_conference_name: venue,
-            student_roll: studentRoll || currentUser?.rollNumber || 'STUDENT',
-            student_name: currentUser?.name || authors[0] || 'Student',
+            student_roll: studentRoll || currentUser?.rollNumber || currentUser?.username || 'FACULTY',
+            student_name: currentUser?.name || authors[0] || 'Author',
             authors,
             doi,
             external_url: externalUrl,
             publication_date: publicationDate,
+            visibility: chosenVisibility,
           }),
         });
       } catch (pgErr) {
@@ -235,7 +273,9 @@ export default function ResearchPapers({ currentUser, onToast }) {
     }
   }
 
-  const filteredPapers = papers.filter((p) => {
+  const visiblePapers = papers.filter((p) => canViewResearchPaper(p, currentUser));
+
+  const domainSearchPapers = visiblePapers.filter((p) => {
     if (selectedDomain !== 'all' && p.domain !== selectedDomain) return false;
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
@@ -249,6 +289,11 @@ export default function ResearchPapers({ currentUser, onToast }) {
     return true;
   });
 
+  const filteredPapers = domainSearchPapers.filter((p) =>
+    matchesYearFilter(p, { mode: yearFilterMode, targetYear: selectedYear })
+  );
+  const groupedPaperSections = groupRecordsByYear(filteredPapers);
+
   return (
     <div className="page-container" style={{ padding: '1.5rem', maxWidth: '1200px', margin: '0 auto' }}>
       {/* Header */}
@@ -258,7 +303,7 @@ export default function ResearchPapers({ currentUser, onToast }) {
             Research Papers & Conference Publications
           </h2>
           <p className="text-muted" style={{ fontSize: '0.88rem' }}>
-            Faculty & student peer-reviewed papers (IEEE, Springer, Elsevier, Journals) with DOI links.
+            Faculty & student peer-reviewed papers (IEEE, Springer, Elsevier, Journals) organized year-wise with DOI links.
           </p>
         </div>
 
@@ -307,7 +352,7 @@ export default function ResearchPapers({ currentUser, onToast }) {
               value={selectedDomain}
               onChange={(e) => setSelectedDomain(e.target.value)}
             >
-              <option value="all">All Domains ({papers.length})</option>
+              <option value="all">All Domains ({visiblePapers.length})</option>
               {domains.map((d, idx) => {
                 const name = typeof d === 'string' ? d : d.name;
                 return (
@@ -319,18 +364,50 @@ export default function ResearchPapers({ currentUser, onToast }) {
             </select>
           </div>
         </div>
+
+        <YearFilterBar
+          records={domainSearchPapers}
+          yearFilterMode={yearFilterMode}
+          selectedYear={selectedYear}
+          itemLabel="research papers"
+          onSelectAll={() => {
+            setYearFilterMode('all');
+            setSelectedYear('');
+          }}
+          onSelectPast3={() => {
+            setYearFilterMode('past3');
+            setSelectedYear('');
+          }}
+          onSelectYear={(yr) => {
+            setYearFilterMode('year');
+            setSelectedYear(yr);
+          }}
+        />
       </div>
 
-      {/* PAPERS LIST */}
-      {filteredPapers.length === 0 ? (
+      {/* PAPERS LIST (YEAR-WISE) */}
+      {groupedPaperSections.length === 0 ? (
         <div className="card" style={{ textAlign: 'center', padding: '3rem 1rem' }}>
           <BookOpen size={36} style={{ opacity: 0.3, margin: '0 auto 0.75rem' }} />
           <h4 style={{ fontSize: '1.1rem', fontWeight: 700 }}>No research papers found</h4>
-          <p className="text-muted text-sm">Register your IEEE, journal, or conference publication metadata above.</p>
+          <p className="text-muted text-sm">
+            {yearFilterMode !== 'all'
+              ? 'No research papers match the selected year filter. Click "All" or choose another year.'
+              : 'Register your IEEE, journal, or conference publication metadata above.'}
+          </p>
         </div>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-          {filteredPapers.map((p) => {
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.75rem' }}>
+          {groupedPaperSections.map(({ year, items }) => (
+            <section key={year}>
+              <YearSectionHeader
+                year={year}
+                count={items.length}
+                singularLabel="Publication"
+                pluralLabel="Publications"
+              />
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                {items.map((p) => {
             const statusConfig = {
               published: { label: 'Published', bg: '#dcfce7', color: '#15803d' },
               accepted: { label: 'Accepted', bg: '#dbeafe', color: '#1e40af' },
@@ -424,10 +501,34 @@ export default function ResearchPapers({ currentUser, onToast }) {
                           <Award size={11} /> Scopus / SCI
                         </span>
                       )}
-                      {p.isPublic ? (
-                        <span className="badge badge-success" style={{ fontSize: '0.68rem' }}>Public</span>
+                      {(p.visibility === 'faculty_admin' || p.isPublic === false) ? (
+                        <span
+                          className="badge"
+                          style={{
+                            fontSize: '0.68rem',
+                            background: '#fef3c7',
+                            color: '#92400e',
+                            border: '1px solid #fde68a',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '3px',
+                            fontWeight: 700,
+                          }}
+                        >
+                          <Lock size={10} /> Admin, Sub-Admin &amp; Faculty Only
+                        </span>
                       ) : (
-                        <span className="badge badge-secondary" style={{ fontSize: '0.68rem' }}>Private</span>
+                        <span
+                          className="badge badge-success"
+                          style={{
+                            fontSize: '0.68rem',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '3px',
+                          }}
+                        >
+                          <Globe size={10} /> Visible to All Logins
+                        </span>
                       )}
                     </div>
 
@@ -525,6 +626,9 @@ export default function ResearchPapers({ currentUser, onToast }) {
               </div>
             );
           })}
+              </div>
+            </section>
+          ))}
         </div>
       )}
 
@@ -768,17 +872,14 @@ export default function ResearchPapers({ currentUser, onToast }) {
                 </label>
               </div>
 
-              <div style={{ marginBottom: '1.25rem' }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={isPublic}
-                    onChange={(e) => setIsPublic(e.target.checked)}
-                    style={{ width: 18, height: 18 }}
-                  />
-                  <strong style={{ fontSize: '0.88rem' }}>Make Paper Publicly Visible in Incubation Showcase</strong>
-                </label>
-              </div>
+              {canChooseRestrictedVisibility && (
+                <VisibilityScopeSelector
+                  value={visibility}
+                  onChange={setVisibility}
+                  entityLabel="Paper"
+                  radioName="paperVisibility"
+                />
+              )}
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}>
                 <button

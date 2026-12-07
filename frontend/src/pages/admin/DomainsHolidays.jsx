@@ -1,16 +1,14 @@
 // src/pages/admin/DomainsHolidays.jsx
-// Incubation Domains & Working-Day Holidays Management (Sir / Admin only)
-// Configures research domains and maintains holiday calendar for student streaks.
+// Incubation Domains & Lab Operating Hours Management (Sir / Admin only)
+// Configures research domains and maintains lab operating schedules & auto-checkout.
 
 import React, { useState, useEffect } from 'react';
 import {
   Globe,
-  Calendar,
   Plus,
   Trash2,
   Tag,
   ShieldCheck,
-  Flame,
   CheckCircle2,
   Power,
   ToggleLeft,
@@ -25,9 +23,6 @@ import {
   createDomain,
   deleteDomain,
   toggleDomainStatus,
-  getHolidays,
-  addHoliday,
-  deleteHoliday,
   getProjects,
   getResearchPapers,
   getSettings,
@@ -36,20 +31,15 @@ import {
   getStudentsCurrentlyInside,
   subscribeToDb,
 } from '../../db/database';
-import { formatDisplayDate } from '../../utils/dateFormatter';
 
 export default function DomainsHolidays({ currentUser, onToast }) {
-  const [activeTab, setActiveTab] = useState('domains'); // 'domains' or 'holidays'
+  const [activeTab, setActiveTab] = useState('domains'); // 'domains' or 'timings'
   const [domains, setDomains] = useState([]);
-  const [holidays, setHolidays] = useState([]);
   const [projects, setProjects] = useState([]);
   const [papers, setPapers] = useState([]);
 
   // Modals / Form state
   const [newDomainName, setNewDomainName] = useState('');
-  const [newHolidayDate, setNewHolidayDate] = useState('');
-  const [newHolidayName, setNewHolidayName] = useState('');
-  const [newHolidayType, setNewHolidayType] = useState('institute');
 
   // Lab Timings & Auto Checkout State
   const [labOpeningTime, setLabOpeningTime] = useState('09:00');
@@ -68,7 +58,6 @@ export default function DomainsHolidays({ currentUser, onToast }) {
 
   function loadData() {
     setDomains(getDomains());
-    setHolidays(getHolidays());
     setProjects(getProjects());
     setPapers(getResearchPapers());
 
@@ -161,43 +150,16 @@ export default function DomainsHolidays({ currentUser, onToast }) {
     }
   }
 
-  async function handleAddHoliday(e) {
-    e.preventDefault();
-    if (!newHolidayDate || !newHolidayName.trim()) return;
-    try {
-      await addHoliday(
-        { date: newHolidayDate, name: newHolidayName, type: newHolidayType },
-        currentUser
-      );
-      onToast(`Holiday "${newHolidayName.trim()}" registered.`);
-      setNewHolidayDate('');
-      setNewHolidayName('');
-      loadData();
-    } catch (err) {
-      onToast(`Error adding holiday: ${err.message}`);
-    }
-  }
-
-  async function handleDeleteHoliday(holidayId) {
-    try {
-      await deleteHoliday(holidayId, currentUser);
-      onToast('Holiday removed.');
-      loadData();
-    } catch (err) {
-      onToast(`Error deleting holiday: ${err.message}`);
-    }
-  }
-
   return (
     <div className="page-container" style={{ padding: '1.5rem', maxWidth: '1100px', margin: '0 auto' }}>
       {/* Header */}
       <div className="flex-between" style={{ marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
         <div>
           <h2 style={{ fontSize: '1.6rem', fontWeight: 800, color: 'var(--neutral-900)' }}>
-            Domains & Working-Day Calendar
+            Incubation Domains & Lab Operating Hours
           </h2>
           <p className="text-muted" style={{ fontSize: '0.88rem' }}>
-            Faculty & Admin controls for incubation research fields and streak-preserving holiday dates.
+            Faculty & Admin controls for research domains and laboratory operating schedules.
           </p>
         </div>
       </div>
@@ -211,14 +173,6 @@ export default function DomainsHolidays({ currentUser, onToast }) {
         >
           <Globe size={14} style={{ marginRight: '4px' }} />
           Incubation Domains ({domains.length})
-        </button>
-        <button
-          type="button"
-          className={`btn ${activeTab === 'holidays' ? 'btn-primary' : 'btn-secondary'} btn-sm`}
-          onClick={() => setActiveTab('holidays')}
-        >
-          <Calendar size={14} style={{ marginRight: '4px' }} />
-          Holidays & Streak Calendar ({holidays.length})
         </button>
         <button
           type="button"
@@ -330,119 +284,7 @@ export default function DomainsHolidays({ currentUser, onToast }) {
         </div>
       )}
 
-      {/* TAB 2: HOLIDAYS & STREAK CALENDAR */}
-      {activeTab === 'holidays' && (
-        <div>
-          {/* Explanation Alert */}
-          <div className="alert alert-info" style={{ marginBottom: '1.5rem', display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-            <Flame size={24} style={{ color: '#ea580c', flexShrink: 0 }} />
-            <div>
-              <strong style={{ fontSize: '0.92rem' }}>Working-Day Streak Protection Engine</strong>
-              <p style={{ fontSize: '0.84rem', marginTop: '0.2rem' }}>
-                All Sundays are automatically skipped. Institute and national holidays added below do <strong>NOT</strong> break student daily lab streaks.
-              </p>
-            </div>
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 0.8fr', gap: '1.5rem', alignItems: 'flex-start' }}>
-            {/* Holidays Table */}
-            <div className="card" style={{ padding: '1.25rem' }}>
-              <h3 style={{ fontSize: '1.1rem', fontWeight: 800, marginBottom: '1rem' }}>
-                Registered Institute & National Holidays
-              </h3>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-                {holidays.map((h) => (
-                  <div
-                    key={h.id || h.date}
-                    className="flex-between"
-                    style={{
-                      padding: '0.75rem 1rem',
-                      background: '#f8fafc',
-                      borderRadius: 'var(--radius-md)',
-                      border: '1px solid var(--neutral-200)',
-                    }}
-                  >
-                    <div>
-                      <strong style={{ fontSize: '0.92rem' }}>{h.name}</strong>
-                      <div className="text-xs text-muted font-mono" style={{ marginTop: '0.2rem' }}>
-                        Date: {formatDisplayDate(h.date)} • Type: {h.type || 'institute'}
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      className="btn-icon"
-                      style={{ color: 'var(--danger-text)' }}
-                      onClick={() => handleDeleteHoliday(h.id)}
-                      title="Remove Holiday"
-                    >
-                      <Trash2 size={16} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Add Holiday Form */}
-            <div className="card" style={{ padding: '1.25rem' }}>
-              <h3 style={{ fontSize: '1.1rem', fontWeight: 800, marginBottom: '0.5rem' }}>
-                Register New Holiday
-              </h3>
-              <p className="text-xs text-muted" style={{ marginBottom: '1rem' }}>
-                Protects student working-day attendance streaks when lab is closed.
-              </p>
-
-              <form onSubmit={handleAddHoliday}>
-                <div className="form-group" style={{ marginBottom: '1rem' }}>
-                  <label className="input-label" htmlFor="newHolidayDate">Holiday Date *</label>
-                  <input
-                    id="newHolidayDate"
-                    type="date"
-                    className="input-field"
-                    value={newHolidayDate}
-                    onChange={(e) => setNewHolidayDate(e.target.value)}
-                    required
-                  />
-                </div>
-
-                <div className="form-group" style={{ marginBottom: '1rem' }}>
-                  <label className="input-label" htmlFor="newHolidayName">Holiday Name / Occasion *</label>
-                  <input
-                    id="newHolidayName"
-                    type="text"
-                    className="input-field"
-                    placeholder="e.g. College Tech Fest or Pongal"
-                    value={newHolidayName}
-                    onChange={(e) => setNewHolidayName(e.target.value)}
-                    required
-                  />
-                </div>
-
-                <div className="form-group" style={{ marginBottom: '1.25rem' }}>
-                  <label className="input-label" htmlFor="newHolidayType">Holiday Classification</label>
-                  <select
-                    id="newHolidayType"
-                    className="input-field"
-                    value={newHolidayType}
-                    onChange={(e) => setNewHolidayType(e.target.value)}
-                  >
-                    <option value="institute">College / Institute Holiday</option>
-                    <option value="national">National Holiday</option>
-                    <option value="festival">Festival Holiday</option>
-                  </select>
-                </div>
-
-                <button type="submit" className="btn btn-primary" style={{ width: '100%' }}>
-                  <Plus size={16} /> Save Holiday
-                </button>
-              </form>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* TAB 3: LAB OPERATING HOURS & AUTO-CHECKOUT */}
+      {/* TAB 2: LAB OPERATING HOURS & AUTO-CHECKOUT */}
       {activeTab === 'timings' && (
         <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 0.8fr', gap: '1.5rem', alignItems: 'flex-start' }}>
           {/* Timings Configuration Form */}
@@ -460,14 +302,14 @@ export default function DomainsHolidays({ currentUser, onToast }) {
                   justifyContent: 'center',
                 }}
               >
-                <Clock size={22} />
+                <Clock size={20} />
               </div>
               <div>
-                <h3 style={{ fontSize: '1.15rem', fontWeight: 800, margin: 0, color: 'var(--neutral-900)' }}>
-                  Lab Operating Hours & Auto-Checkout
+                <h3 style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--neutral-900)' }}>
+                  Lab Operating Hours
                 </h3>
-                <p className="text-muted text-xs" style={{ margin: '0.2rem 0 0' }}>
-                  Define official lab hours and enable automated checkout for students who forget to check out
+                <p className="text-xs text-muted">
+                  Sets official opening and closing hours for the Incubation Centre.
                 </p>
               </div>
             </div>
@@ -475,7 +317,7 @@ export default function DomainsHolidays({ currentUser, onToast }) {
             <form onSubmit={handleSaveLabTimings}>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem', marginBottom: '1.25rem' }}>
                 <div className="form-group">
-                  <label className="input-label" htmlFor="labOpeningTime">Lab Opening Time *</label>
+                  <label className="input-label" htmlFor="labOpeningTime">Daily Opening Time</label>
                   <input
                     id="labOpeningTime"
                     type="time"
@@ -484,11 +326,13 @@ export default function DomainsHolidays({ currentUser, onToast }) {
                     onChange={(e) => setLabOpeningTime(e.target.value)}
                     required
                   />
-                  <span className="input-hint">Default: 09:00 AM</span>
+                  <span className="text-xs text-muted" style={{ marginTop: '0.25rem', display: 'block' }}>
+                    Lab entrance stations open.
+                  </span>
                 </div>
 
                 <div className="form-group">
-                  <label className="input-label" htmlFor="labClosingTime">Lab Closing Time *</label>
+                  <label className="input-label" htmlFor="labClosingTime">Daily Closing Time</label>
                   <input
                     id="labClosingTime"
                     type="time"
@@ -497,50 +341,58 @@ export default function DomainsHolidays({ currentUser, onToast }) {
                     onChange={(e) => setLabClosingTime(e.target.value)}
                     required
                   />
-                  <span className="input-hint">Default: 05:00 PM</span>
+                  <span className="text-xs text-muted" style={{ marginTop: '0.25rem', display: 'block' }}>
+                    Trigger time for auto-checkout.
+                  </span>
                 </div>
               </div>
 
               {/* Auto Checkout Toggle */}
               <div
                 style={{
+                  padding: '1rem',
                   background: '#f8fafc',
                   border: '1px solid var(--neutral-200)',
                   borderRadius: 'var(--radius-md)',
-                  padding: '1rem',
                   marginBottom: '1.25rem',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '1rem',
                 }}
               >
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={autoCheckoutEnabled}
-                    onChange={(e) => setAutoCheckoutEnabled(e.target.checked)}
-                    style={{ width: 18, height: 18, cursor: 'pointer' }}
-                  />
-                  <div>
-                    <strong style={{ fontSize: '0.92rem', color: 'var(--neutral-900)' }}>
-                      Enable Automatic End-of-Day Checkout
-                    </strong>
-                    <p className="text-muted text-xs" style={{ margin: '0.15rem 0 0' }}>
-                      Automatically marks all open student sessions as completed at closing time ({labClosingTime}).
-                    </p>
-                  </div>
-                </label>
+                <div>
+                  <strong style={{ fontSize: '0.92rem', color: 'var(--neutral-900)' }}>
+                    Automatic End-of-Day Checkout
+                  </strong>
+                  <p className="text-xs text-muted" style={{ marginTop: '0.2rem' }}>
+                    Automatically signs out any students still registered inside at closing time ({labClosingTime}).
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  className="btn-icon"
+                  style={{ color: autoCheckoutEnabled ? 'var(--primary-600)' : 'var(--neutral-400)' }}
+                  onClick={() => setAutoCheckoutEnabled(!autoCheckoutEnabled)}
+                  title={autoCheckoutEnabled ? 'Disable Auto-Checkout' : 'Enable Auto-Checkout'}
+                >
+                  {autoCheckoutEnabled ? <ToggleRight size={32} /> : <ToggleLeft size={32} />}
+                </button>
               </div>
 
-              {/* Working Days */}
-              <div className="form-group" style={{ marginBottom: '1.25rem' }}>
-                <label className="input-label">Lab Working Days</label>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginTop: '0.4rem' }}>
+              {/* Working Days Selector */}
+              <div className="form-group" style={{ marginBottom: '1.5rem' }}>
+                <label className="input-label">Active Working Days</label>
+                <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', marginTop: '0.35rem' }}>
                   {['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].map((day) => {
                     const isSelected = workingDays.includes(day);
                     return (
                       <button
                         key={day}
                         type="button"
-                        className={`btn btn-sm ${isSelected ? 'btn-primary' : 'btn-secondary'}`}
-                        style={{ fontSize: '0.78rem' }}
+                        className={`btn ${isSelected ? 'btn-primary' : 'btn-secondary'} btn-sm`}
+                        style={{ fontSize: '0.74rem', padding: '0.25rem 0.6rem' }}
                         onClick={() => {
                           if (isSelected) {
                             setWorkingDays(workingDays.filter((d) => d !== day));
@@ -549,89 +401,73 @@ export default function DomainsHolidays({ currentUser, onToast }) {
                           }
                         }}
                       >
-                        {day}
+                        {day.slice(0, 3)}
                       </button>
                     );
                   })}
                 </div>
               </div>
 
-              {/* Timezone */}
-              <div className="form-group" style={{ marginBottom: '1.5rem' }}>
-                <label className="input-label" htmlFor="timezone">Timezone</label>
-                <input
-                  id="timezone"
-                  type="text"
-                  className="input-field"
-                  value={timezone}
-                  onChange={(e) => setTimezone(e.target.value)}
-                  disabled
-                />
-                <span className="input-hint">Indian Standard Time (IST)</span>
-              </div>
-
               <button type="submit" className="btn btn-primary" style={{ width: '100%' }}>
-                <CheckCircle2 size={16} /> Save Timings & Auto-Checkout Configuration
+                <CheckCircle2 size={16} /> Save Operating Hours
               </button>
             </form>
           </div>
 
-          {/* Right Column: Live Status & Manual Action */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-            {/* Live Inside Lab Status Card */}
-            <div className="card" style={{ padding: '1.25rem' }}>
-              <div className="flex-between" style={{ marginBottom: '0.75rem' }}>
-                <span className="text-xs text-muted" style={{ textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                  Live Active Sessions
-                </span>
-                <span className="badge badge-info" style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
-                  <Users size={13} /> {studentsInsideCount} Inside
-                </span>
+          {/* Manual Checkout Card */}
+          <div className="card" style={{ padding: '1.5rem', borderLeft: '4px solid var(--warning-color)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', marginBottom: '1rem' }}>
+              <div
+                style={{
+                  width: 36,
+                  height: 36,
+                  borderRadius: '8px',
+                  background: '#fffbeb',
+                  color: '#b45309',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Power size={18} />
               </div>
-
-              <div style={{ fontSize: '1.75rem', fontWeight: 900, color: 'var(--neutral-900)', marginBottom: '0.25rem' }}>
-                {studentsInsideCount} {studentsInsideCount === 1 ? 'Student' : 'Students'}
+              <div>
+                <h4 style={{ fontSize: '1rem', fontWeight: 800 }}>Force End-of-Day Checkout</h4>
+                <span className="text-xs text-muted">Emergency / manual lab closure</span>
               </div>
-              <p className="text-muted text-xs" style={{ margin: 0 }}>
-                {studentsInsideCount > 0
-                  ? `These students currently have active inside visits that will be auto-closed at ${labClosingTime}.`
-                  : 'No active student sessions currently inside the incubation lab.'}
-              </p>
             </div>
 
-            {/* Manual Auto-Checkout Trigger Card */}
+            <p className="text-xs text-muted" style={{ lineHeight: '1.5', marginBottom: '1.25rem' }}>
+              Need to close the incubation lab early today? Click below to immediately sign out all students currently logged inside.
+            </p>
+
             <div
-              className="card"
               style={{
-                padding: '1.25rem',
-                border: '1px solid #fde68a',
-                background: '#fffbeb',
+                padding: '0.75rem',
+                background: '#fef3c7',
+                borderRadius: 'var(--radius-md)',
+                marginBottom: '1.25rem',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.5rem',
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.5rem', color: '#b45309' }}>
-                <LogOut size={18} />
-                <strong style={{ fontSize: '0.95rem' }}>Instant End-of-Day Checkout</strong>
-              </div>
-              <p style={{ fontSize: '0.82rem', color: '#78350f', lineHeight: '1.45', marginBottom: '1rem' }}>
-                Need to close all active visits right now? Trigger manual checkout to set exit timestamps for all inside students, calculate their durations, and reset active inside counts to zero.
-              </p>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                style={{
-                  width: '100%',
-                  background: '#ffffff',
-                  borderColor: '#d97706',
-                  color: '#b45309',
-                  fontWeight: 700,
-                }}
-                onClick={handleRunManualCheckout}
-                disabled={isCheckingOut || studentsInsideCount === 0}
-              >
-                <LogOut size={14} style={{ marginRight: '6px' }} />
-                {isCheckingOut ? 'Executing Checkout...' : `Run End-of-Day Checkout Now (${studentsInsideCount} Active)`}
-              </button>
+              <Users size={16} style={{ color: '#b45309', flexShrink: 0 }} />
+              <span style={{ fontSize: '0.82rem', color: '#92400e', fontWeight: 600 }}>
+                {studentsInsideCount} student(s) currently registered inside the lab.
+              </span>
             </div>
+
+            <button
+              type="button"
+              className="btn btn-danger"
+              style={{ width: '100%' }}
+              onClick={handleRunManualCheckout}
+              disabled={isCheckingOut || studentsInsideCount === 0}
+            >
+              <LogOut size={16} />
+              {isCheckingOut ? 'Processing Checkout...' : `Check Out All ${studentsInsideCount} Student(s)`}
+            </button>
           </div>
         </div>
       )}

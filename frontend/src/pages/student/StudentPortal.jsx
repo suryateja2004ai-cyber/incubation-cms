@@ -1,8 +1,7 @@
 // src/pages/student/StudentPortal.jsx
 // Comprehensive Student Login Dashboard & Innovation Workspace
 // Strict Privacy: Student views ONLY their own data.
-// Features: Working-day streak (Sundays & holidays preserved), presence status,
-// daily/total/avg lab time, borrowed components, personal projects, permanent achievements,
+// Features: Presence status, daily/total/avg lab time, borrowed components, personal projects, permanent achievements,
 // research publications, self-affirmation book, complaint submission, customizable avatar, and APK QR download.
 
 import React, { useState, useEffect } from 'react';
@@ -19,7 +18,6 @@ import {
   History,
   ShieldCheck,
   Package,
-  Flame,
   FolderGit2,
   Trophy,
   Heart,
@@ -77,8 +75,9 @@ export default function StudentPortal({ currentUser, onToast }) {
   }, [currentUser]);
 
   function loadData() {
-    if (!currentUser?.rollNumber) return;
-    const personal = getStudentPersonalStats(currentUser.rollNumber);
+    const userIdentifier = currentUser?.rollNumber || currentUser?.username;
+    if (!userIdentifier) return;
+    const personal = getStudentPersonalStats(userIdentifier);
     setStats(personal);
     setCategories(getCategories());
     if (personal?.avatarTheme) {
@@ -160,7 +159,9 @@ export default function StudentPortal({ currentUser, onToast }) {
   }
 
   // Safe initials generator with fallback to currentUser or 'Student'
-  const studentName = stats?.student?.name || currentUser?.name || 'Student';
+  const roleNorm = (currentUser?.role || stats?.student?.role || '').trim().toLowerCase();
+  const isFaculty = ['faculty', 'mentor', 'teacher'].includes(roleNorm);
+  const studentName = stats?.student?.name || currentUser?.name || (isFaculty ? 'Faculty' : 'Student');
   const initials = studentName
     .split(' ')
     .filter(Boolean)
@@ -233,17 +234,19 @@ export default function StudentPortal({ currentUser, onToast }) {
                 </h2>
                 <span
                   style={{
-                    background: '#e0e7ff',
-                    color: '#3730a3',
+                    background: isFaculty ? '#d1fae5' : '#e0e7ff',
+                    color: isFaculty ? '#065f46' : '#3730a3',
                     fontSize: '0.74rem',
                     fontWeight: 800,
                     padding: '0.2rem 0.6rem',
                     borderRadius: 999,
                   }}
                 >
-                  {stats.branch || 'ECE'} • Sec {stats.section || 'A'} • Year {stats.year || 3}
+                  {isFaculty
+                    ? `Faculty • ${stats.student.department || 'Department'}`
+                    : `${stats.branch || 'ECE'} • Sec ${stats.section || 'A'} • Year ${stats.year || 3}`}
                 </span>
-                {stats.student.faceRegistered ? (
+                {!isFaculty && (stats.student.faceRegistered ? (
                   <span
                     style={{
                       background: '#ecfdf5',
@@ -272,10 +275,14 @@ export default function StudentPortal({ currentUser, onToast }) {
                   >
                     No Face Enrolled
                   </span>
-                )}
+                ))}
               </div>
               <p className="text-muted" style={{ fontSize: '0.88rem', marginTop: '0.25rem' }}>
-                Roll Number: <strong className="font-mono text-primary">{stats.student.rollNumber}</strong> • VRSEC Incubation Scholar
+                {isFaculty ? (
+                  <>Employee ID: <strong className="font-mono" style={{ color: '#047857' }}>{stats.student.rollNumber}</strong> • VRSEC Faculty Member</>
+                ) : (
+                  <>Roll Number: <strong className="font-mono text-primary">{stats.student.rollNumber}</strong> • VRSEC Incubation Scholar</>
+                )}
               </p>
             </div>
           </div>
@@ -448,34 +455,8 @@ export default function StudentPortal({ currentUser, onToast }) {
         </div>
       )}
 
-      {/* 5 KEY PERSONAL METRIC CARDS */}
+      {/* 4 KEY PERSONAL METRIC CARDS */}
       <div className="stats-grid" data-tour="student-portal-stats" style={{ marginBottom: '1.5rem' }}>
-        {/* Working-day daily streak */}
-        <div className="stat-card" style={{ borderLeft: '4px solid #f97316', background: 'linear-gradient(135deg, #ffffff 0%, #fff7ed 100%)' }}>
-          <div className="stat-card-left">
-            <span className="stat-label" style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-              <span>Working-Day Streak</span>
-              <span
-                style={{ fontSize: '0.68rem', background: '#ffedd5', color: '#c2410c', padding: '1px 6px', borderRadius: 999, fontWeight: 700, cursor: 'help' }}
-                title="Sundays and college holidays do NOT break your streak!"
-              >
-                Holidays Immune
-              </span>
-            </span>
-            <span className="stat-value" style={{ color: '#ea580c', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-              <Flame size={26} className="text-warning" style={{ color: '#ea580c', fill: stats.workingDayStreak > 0 ? '#ea580c' : 'none' }} />
-              <span>{stats.workingDayStreak}</span>
-              <small style={{ fontSize: '0.9rem', color: '#9a3412', fontWeight: 600 }}>consecutive working days</small>
-            </span>
-            <span className="stat-subtext" style={{ color: '#9a3412', fontSize: '0.75rem' }}>
-              {stats.workingDayStreak > 0 ? '🔥 Active lab visit streak maintained' : 'Visit the lab today to begin your streak!'}
-            </span>
-          </div>
-          <div className="stat-icon-wrapper" style={{ background: '#ffedd5', color: '#ea580c' }}>
-            <Flame size={26} />
-          </div>
-        </div>
-
         {/* Today's Lab Time */}
         <div className="stat-card stat-success">
           <div className="stat-card-left">

@@ -19,11 +19,11 @@ import {
   X,
   Sliders,
   ShieldAlert,
-  Flame,
   HelpCircle,
   FolderTree,
   List,
   Camera,
+  Eye,
   Image as ImageIcon,
   FolderPlus,
   ChevronRight,
@@ -257,7 +257,7 @@ export default function Components({ currentUser, onToast, isReadOnly = false })
     });
     setCategoryLevels(pathIds.length > 0 ? pathIds : (comp.categoryId ? [comp.categoryId] : []));
     setLocationPhotoFile(null);
-    setLocationPhotoPreview(comp.locationPhotoUrl || '');
+    setLocationPhotoPreview(getLocationPhotoUrl(comp.locationPhotoUrl || comp.locationPhotoRef, currentUser) || comp.locationPhotoUrl || '');
     setModalError('');
     setIsEditModalOpen(true);
   }
@@ -274,20 +274,62 @@ export default function Components({ currentUser, onToast, isReadOnly = false })
     const file = e.target.files?.[0];
     if (!file) return;
 
-    setIsCompressingPhoto(true);
+    setIsUploadingPhoto(true);
     setModalError('');
     try {
-      const compressed = await compressLocationPhoto(file);
-      setLocationPhotoFile(compressed.file);
-      setLocationPhotoPreview(compressed.previewUrl);
+      // 1. Client-side compress before upload
+      let uploadTargetFile = file;
+      try {
+        const compressed = await compressLocationPhoto(file);
+        if (compressed?.file) uploadTargetFile = compressed.file;
+      } catch (cErr) {
+        console.warn('Canvas compression skipped, uploading original file:', cErr);
+      }
+
+      // 2. Direct multipart/form-data upload to FastAPI backend (/api/upload/component-image)
+      const compId = activeComponent?.id || formData.componentNumber || 'comp';
+      const uploadRes = await uploadLocationPhotoToCloud(uploadTargetFile, compId, currentUser);
+      const permanentUrl = uploadRes.url || uploadRes.ref;
+
+      if (!permanentUrl || permanentUrl.startsWith('blob:') || permanentUrl.startsWith('data:')) {
+        throw new Error('Upload server did not return a persistent file URL.');
+      }
+
+      // Photo is already uploaded to server storage; clear pending file so Save Changes won't re-upload it
+      setLocationPhotoFile(null);
+      setLocationPhotoPreview(permanentUrl);
+      setFormData((prev) => ({
+        ...prev,
+        locationPhotoUrl: permanentUrl,
+        locationPhotoRef: uploadRes.ref || permanentUrl,
+      }));
+
+      // 3. If editing an existing component, immediately persist into PostgreSQL
+      if (activeComponent && activeComponent.id) {
+        const updated = await updateComponent(
+          activeComponent.id,
+          {
+            ...activeComponent,
+            ...formData,
+            locationPhotoUrl: permanentUrl,
+            locationPhotoRef: uploadRes.ref || permanentUrl,
+          },
+          currentUser
+        );
+        setActiveComponent(updated);
+        loadData();
+        if (onToast) onToast('Location photo saved permanently to server storage.');
+      }
     } catch (err) {
-      setModalError(`Photo processing failed: ${err.message}`);
+      setModalError(`Photo upload failed: ${err.message}`);
     } finally {
+      setIsUploadingPhoto(false);
       setIsCompressingPhoto(false);
+      if (e.target) e.target.value = '';
     }
   }
 
-  function handleRemoveLocationPhoto() {
+  async function handleRemoveLocationPhoto() {
     setLocationPhotoFile(null);
     setLocationPhotoPreview('');
     setFormData((prev) => ({
@@ -295,6 +337,23 @@ export default function Components({ currentUser, onToast, isReadOnly = false })
       locationPhotoUrl: '',
       locationPhotoRef: '',
     }));
+
+    if (activeComponent && activeComponent.id) {
+      try {
+        await updateComponent(
+          activeComponent.id,
+          {
+            ...activeComponent,
+            ...formData,
+            locationPhotoUrl: '',
+            locationPhotoRef: '',
+          },
+          currentUser
+        );
+        loadData();
+        if (onToast) onToast('Photo reference removed.');
+      } catch (_) {}
+    }
   }
 
   // Update deepest selected category ID when level dropdown changes
@@ -499,15 +558,13 @@ export default function Components({ currentUser, onToast, isReadOnly = false })
       let finalPhotoRef = formData.locationPhotoRef;
 
       if (locationPhotoFile) {
-        if (!cloudStorageStatus.isConfigured) {
-          throw new Error(
-            `Location photo cannot be uploaded: ${cloudStorageStatus.message}`
-          );
-        }
         setIsUploadingPhoto(true);
         const uploadRes = await uploadLocationPhotoToCloud(locationPhotoFile, formData.componentNumber || 'new_comp', currentUser);
         finalPhotoUrl = uploadRes.url;
         finalPhotoRef = uploadRes.ref;
+      } else if (finalPhotoUrl && finalPhotoUrl.startsWith('blob:')) {
+        finalPhotoUrl = '';
+        finalPhotoRef = '';
       }
 
       await addComponent({
@@ -538,15 +595,13 @@ export default function Components({ currentUser, onToast, isReadOnly = false })
       let finalPhotoRef = formData.locationPhotoRef;
 
       if (locationPhotoFile) {
-        if (!cloudStorageStatus.isConfigured) {
-          throw new Error(
-            `Location photo cannot be uploaded: ${cloudStorageStatus.message}`
-          );
-        }
         setIsUploadingPhoto(true);
         const uploadRes = await uploadLocationPhotoToCloud(locationPhotoFile, activeComponent.id, currentUser);
         finalPhotoUrl = uploadRes.url;
         finalPhotoRef = uploadRes.ref;
+      } else if (finalPhotoUrl && finalPhotoUrl.startsWith('blob:')) {
+        finalPhotoUrl = '';
+        finalPhotoRef = '';
       }
 
       await updateComponent(activeComponent.id, {
@@ -960,24 +1015,110 @@ export default function Components({ currentUser, onToast, isReadOnly = false })
                                   <span>Issued: <strong>{comp.issuedQuantity}</strong></span>
                                 </div>
 
-                                {(comp.location || comp.locationPhotoUrl || comp.locationPhotoRef) && (
-                                  <div className="text-xs text-muted flex-between" style={{ alignItems: 'center' }}>
-                                    <span style={{ display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
-                                      <MapPin size={12} /> {comp.location || 'Lab Shelf'}
-                                    </span>
-                                    {(comp.locationPhotoUrl || comp.locationPhotoRef) && (
+                                {/* Storage Location & Photo Preview */}
+                                <div
+                                  style={{
+                                    marginTop: '0.5rem',
+                                    padding: '0.45rem 0.6rem',
+                                    background: 'var(--neutral-50)',
+                                    borderRadius: 'var(--radius-sm)',
+                                    border: '1px solid var(--neutral-200)',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '0.55rem',
+                                  }}
+                                >
+                                  {(comp.locationPhotoUrl || comp.locationPhotoRef) ? (
+                                    <div
+                                      onClick={() => openPhotoModal(comp)}
+                                      title="Click to view storage location photo"
+                                      style={{
+                                        position: 'relative',
+                                        width: '44px',
+                                        height: '44px',
+                                        borderRadius: '6px',
+                                        overflow: 'hidden',
+                                        border: '1px solid var(--neutral-300)',
+                                        cursor: 'pointer',
+                                        flexShrink: 0,
+                                        backgroundColor: '#e2e8f0',
+                                        boxShadow: '0 1px 2px rgba(0,0,0,0.06)',
+                                      }}
+                                    >
+                                      <img
+                                        src={getLocationPhotoUrl(comp.locationPhotoUrl || comp.locationPhotoRef, currentUser)}
+                                        alt="Location"
+                                        style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                                        onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                                      />
+                                      <div
+                                        style={{
+                                          position: 'absolute',
+                                          bottom: 0,
+                                          right: 0,
+                                          background: 'rgba(0,0,0,0.65)',
+                                          color: '#fff',
+                                          padding: '1px 3px',
+                                          borderTopLeftRadius: '4px',
+                                          display: 'flex',
+                                          alignItems: 'center',
+                                        }}
+                                      >
+                                        <Camera size={10} />
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <div
+                                      style={{
+                                        width: '44px',
+                                        height: '44px',
+                                        borderRadius: '6px',
+                                        border: '1px dashed var(--neutral-300)',
+                                        display: 'flex',
+                                        flexDirection: 'column',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        color: 'var(--neutral-400)',
+                                        flexShrink: 0,
+                                        fontSize: '0.62rem',
+                                        background: '#f8fafc',
+                                      }}
+                                      title="No location photo uploaded"
+                                    >
+                                      <Camera size={14} />
+                                    </div>
+                                  )}
+
+                                  <div style={{ flex: 1, minWidth: 0 }}>
+                                    <div style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--neutral-800)', display: 'flex', alignItems: 'center', gap: '0.25rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                      <MapPin size={12} className="text-primary" style={{ flexShrink: 0 }} />
+                                      <span title={comp.location || 'Lab Storage'}>{comp.location || 'Lab Storage'}</span>
+                                    </div>
+                                    {(comp.locationPhotoUrl || comp.locationPhotoRef) ? (
                                       <button
                                         type="button"
                                         className="btn-link text-xs"
-                                        style={{ display: 'flex', alignItems: 'center', gap: '0.2rem', color: 'var(--primary)', cursor: 'pointer' }}
+                                        style={{
+                                          display: 'inline-flex',
+                                          alignItems: 'center',
+                                          gap: '0.2rem',
+                                          color: 'var(--primary)',
+                                          cursor: 'pointer',
+                                          marginTop: '0.15rem',
+                                          padding: 0,
+                                          fontSize: '0.72rem',
+                                          fontWeight: 600,
+                                        }}
                                         onClick={() => openPhotoModal(comp)}
                                         title="View Storage Location Photo"
                                       >
-                                        <Camera size={12} /> Photo
+                                        <Eye size={11} /> View Location Photo
                                       </button>
+                                    ) : (
+                                      <span style={{ fontSize: '0.7rem', color: 'var(--neutral-400)' }}>No photo uploaded</span>
                                     )}
                                   </div>
-                                )}
+                                </div>
 
                                 <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.35rem', marginTop: '0.25rem', borderTop: '1px solid var(--neutral-100)', paddingTop: '0.5rem' }}>
                                   <button
@@ -1137,19 +1278,93 @@ export default function Components({ currentUser, onToast, isReadOnly = false })
                         </td>
 
                         <td className="text-sm">
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                            <span>{comp.location || <span className="text-muted">—</span>}</span>
-                            {(comp.locationPhotoUrl || comp.locationPhotoRef) && (
-                              <button
-                                type="button"
-                                className="btn-icon"
-                                style={{ padding: '0.2rem', color: 'var(--primary)' }}
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
+                            {(comp.locationPhotoUrl || comp.locationPhotoRef) ? (
+                              <div
                                 onClick={() => openPhotoModal(comp)}
-                                title="View Storage Location Photo"
+                                title="Click to view storage location photo"
+                                style={{
+                                  position: 'relative',
+                                  width: '38px',
+                                  height: '38px',
+                                  borderRadius: '6px',
+                                  overflow: 'hidden',
+                                  border: '1px solid var(--neutral-300)',
+                                  cursor: 'pointer',
+                                  flexShrink: 0,
+                                  backgroundColor: '#e2e8f0',
+                                  boxShadow: '0 1px 2px rgba(0,0,0,0.05)',
+                                }}
                               >
-                                <Camera size={14} />
-                              </button>
+                                <img
+                                  src={getLocationPhotoUrl(comp.locationPhotoUrl || comp.locationPhotoRef, currentUser)}
+                                  alt="Location"
+                                  style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                                  onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                                />
+                                <div
+                                  style={{
+                                    position: 'absolute',
+                                    bottom: 0,
+                                    right: 0,
+                                    background: 'rgba(0,0,0,0.65)',
+                                    color: '#fff',
+                                    padding: '1px 2px',
+                                    borderTopLeftRadius: '3px',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                  }}
+                                >
+                                  <Camera size={9} />
+                                </div>
+                              </div>
+                            ) : (
+                              <div
+                                style={{
+                                  width: '38px',
+                                  height: '38px',
+                                  borderRadius: '6px',
+                                  border: '1px dashed var(--neutral-300)',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  color: 'var(--neutral-400)',
+                                  flexShrink: 0,
+                                  background: '#f8fafc',
+                                }}
+                                title="No photo uploaded"
+                              >
+                                <Camera size={13} />
+                              </div>
                             )}
+
+                            <div>
+                              <div style={{ fontWeight: 500, color: 'var(--neutral-900)' }}>
+                                {comp.location || <span className="text-muted">—</span>}
+                              </div>
+                              {(comp.locationPhotoUrl || comp.locationPhotoRef) ? (
+                                <button
+                                  type="button"
+                                  className="btn-link"
+                                  style={{
+                                    fontSize: '0.72rem',
+                                    color: 'var(--primary)',
+                                    padding: 0,
+                                    cursor: 'pointer',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '0.2rem',
+                                    fontWeight: 600,
+                                  }}
+                                  onClick={() => openPhotoModal(comp)}
+                                  title="View enlarged storage photo"
+                                >
+                                  <Eye size={11} /> View Photo
+                                </button>
+                              ) : (
+                                <span style={{ fontSize: '0.7rem', color: 'var(--neutral-400)' }}>No photo</span>
+                              )}
+                            </div>
                           </div>
                         </td>
 
@@ -1713,16 +1928,16 @@ export default function Components({ currentUser, onToast, isReadOnly = false })
                     <div style={{ flex: 1, minWidth: '220px' }}>
                       <label
                         className="btn btn-secondary btn-sm"
-                        style={{ cursor: isCompressingPhoto ? 'wait' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
+                        style={{ cursor: (isCompressingPhoto || isUploadingPhoto) ? 'wait' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
                       >
                         <Upload size={14} />
-                        {isCompressingPhoto ? 'Compressing (≤1MB)...' : locationPhotoPreview ? 'Change Photo' : 'Upload Location Photo'}
+                        {isUploadingPhoto ? 'Uploading to server...' : isCompressingPhoto ? 'Compressing (≤1MB)...' : locationPhotoPreview ? 'Change Photo' : 'Upload Location Photo'}
                         <input
                           type="file"
                           accept="image/*"
                           style={{ display: 'none' }}
                           onChange={handleLocationPhotoSelected}
-                          disabled={isCompressingPhoto}
+                          disabled={isCompressingPhoto || isUploadingPhoto}
                         />
                       </label>
                       <div className="text-muted text-xs" style={{ marginTop: '0.25rem' }}>
@@ -1981,16 +2196,16 @@ export default function Components({ currentUser, onToast, isReadOnly = false })
                     <div style={{ flex: 1, minWidth: '220px' }}>
                       <label
                         className="btn btn-secondary btn-sm"
-                        style={{ cursor: isCompressingPhoto ? 'wait' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
+                        style={{ cursor: (isCompressingPhoto || isUploadingPhoto) ? 'wait' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
                       >
                         <Upload size={14} />
-                        {isCompressingPhoto ? 'Compressing (≤1MB)...' : locationPhotoPreview ? 'Change Photo' : 'Upload Location Photo'}
+                        {isUploadingPhoto ? 'Uploading to server...' : isCompressingPhoto ? 'Compressing (≤1MB)...' : locationPhotoPreview ? 'Change Photo' : 'Upload Location Photo'}
                         <input
                           type="file"
                           accept="image/*"
                           style={{ display: 'none' }}
                           onChange={handleLocationPhotoSelected}
-                          disabled={isCompressingPhoto}
+                          disabled={isCompressingPhoto || isUploadingPhoto}
                         />
                       </label>
                       <div className="text-muted text-xs" style={{ marginTop: '0.25rem' }}>

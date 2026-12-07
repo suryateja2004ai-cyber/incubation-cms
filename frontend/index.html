@@ -16,9 +16,15 @@
     <meta name="apple-mobile-web-app-title" content="VRSEC Incubation" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+    <style>
+      :root {
+        --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+        --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+      }
+      body {
+        font-family: var(--font-sans);
+      }
+    </style>
 
     <!-- Development Cache Purge, Diagnostic Screen & Zero-Blank Shield -->
     <script>
@@ -60,9 +66,9 @@
                 '<p style="color:#64748b;font-size:0.92rem;line-height:1.6;margin-bottom:1.5rem;">' + message + '</p>' +
                 (isServerOffline ?
                   '<div style="background:#f1f5f9;border-radius:8px;padding:0.9rem 1rem;text-align:left;font-family:monospace;font-size:0.85rem;color:#334155;margin-bottom:1.5rem;border-left:4px solid #3b82f6;">' +
-                    '<strong>To launch website:</strong><br/>' +
+                    '<strong>To launch intranet server:</strong><br/>' +
                     '1. Open terminal in project folder<br/>' +
-                    '2. Run: <span style="color:#2563eb;font-weight:bold;">start_local_system.bat</span> (or <span style="color:#2563eb;font-weight:bold;">npm run dev</span>)<br/>' +
+                    '2. Run: <span style="color:#2563eb;font-weight:bold;">start_intranet_server.bat</span><br/>' +
                     '3. Click "Check Connection & Reconnect" below' +
                   '</div>' : '') +
                 '<div id="diagnostic-status" style="margin-bottom:1rem;font-size:0.85rem;font-weight:600;color:#64748b;min-height:1.2rem;"></div>' +
@@ -79,7 +85,7 @@
 
           if (btnReconnect) {
             btnReconnect.onclick = function() {
-              if (statusEl) statusEl.innerText = 'Checking server connection on port 5173...';
+              if (statusEl) statusEl.innerText = 'Checking server connection on port 8000...';
               btnReconnect.disabled = true;
               fetch(window.location.origin + '/?t=' + Date.now(), { method: 'HEAD', cache: 'no-store' })
                 .then(function() {
@@ -88,7 +94,7 @@
                 })
                 .catch(function() {
                   btnReconnect.disabled = false;
-                  if (statusEl) statusEl.innerHTML = '<span style="color:#dc2626;">Server still offline. Please run npm run dev in your terminal.</span>';
+                  if (statusEl) statusEl.innerHTML = '<span style="color:#dc2626;">Server offline. Please run start_intranet_server.bat.</span>';
                 });
             };
           }
@@ -136,8 +142,8 @@
           var isScriptError = event.target && (event.target.tagName === 'SCRIPT' || event.target.src);
           if (isScriptError && isLocal) {
             showDiagnosticCard(
-              'Local Development Server Offline',
-              'The browser could not connect to the local development server at port 5173. The server might be stopped, compiling, or blocked.',
+              'Intranet Server Offline',
+              'The browser could not connect to the local server at port 8000. Please ensure start_intranet_server.bat is running.',
               true
             );
           }
@@ -161,8 +167,8 @@
             var root = document.getElementById('root');
             if (root && (!root.innerHTML || root.innerHTML.trim() === '' || root.children.length === 0)) {
               showDiagnosticCard(
-                'Development Server Not Responding',
-                'The local development server has not served the application bundle within 3 seconds. Please ensure Vite is running on port 5173.',
+                'Intranet Server Not Responding',
+                'The server has not served the application bundle within 3 seconds. Please ensure start_intranet_server.bat is running on port 8000.',
                 true
               );
             }
